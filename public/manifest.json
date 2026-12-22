@@ -1,0 +1,29 @@
+{
+  "id": "/",
+  "name": "طالب متفوق | الرفيق الدراسي الشامل للبكالوريا",
+  "short_name": "طالب متفوق",
+  "description": "منصة التحضير الشاملة لبكالوريا الجزائر مع وضع العمل دون إنترنت: دروس المنهاج، ملخصات، شات، وحاسبة معدل.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#0d9488",
+  "background_color": "#0f172a",
+  "categories": ["education", "productivity", "study"],
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/logo.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

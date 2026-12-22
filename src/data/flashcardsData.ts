@@ -1,0 +1,451 @@
+import type { AcademicYearType, StreamType } from '../types';
+import { FLASHCARDS_EXPANSION } from './flashcardsExpansion';
+import { FLASHCARDS_EXPANSION_B } from './flashcardsExpansionB';
+import { FLASHCARDS_EXPANSION_C } from './flashcardsExpansionC';
+import { FLASHCARDS_EXPANSION_D } from './flashcardsExpansionD';
+import { FLASHCARDS_EXPANSION_E } from './flashcardsExpansionE';
+import { FLASHCARDS_EXPANSION_F } from './flashcardsExpansionF';
+
+export type FlashcardCategory = 'dates' | 'terms' | 'laws';
+
+export interface FlashcardItem {
+  id: string;
+  academicYears: AcademicYearType[];
+  stream: StreamType[];
+  subject: string;
+  category: FlashcardCategory;
+  front: string;
+  back: string;
+  hint?: string;
+}
+
+const ALL_3AS: StreamType[] = ['scientific', 'math', 'tech_math', 'management', 'literature', 'languages'];
+const SCI_3AS: StreamType[] = ['scientific', 'math', 'tech_math'];
+const ALL_YEARS: AcademicYearType[] = ['3as_bac', '2as', '1as', '4am_bem'];
+const ALL_STREAMS: StreamType[] = ['scientific', 'math', 'tech_math', 'management', 'literature', 'languages', 'middle_school'];
+
+export const FLASHCARD_CATEGORY_META: Record<FlashcardCategory, { label: string; badge: string }> = {
+  dates: { label: 'تواريخ ومعالم', badge: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300' },
+  terms: { label: 'مصطلحات وتعريفات', badge: 'bg-teal-100 text-teal-800 dark:bg-teal-950/50 dark:text-teal-300' },
+  laws: { label: 'قوانين وعلاقات', badge: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300' },
+};
+
+const BASE_FLASHCARDS_DATA: FlashcardItem[] = [
+  // =========================================================================
+  // تواريخ الحرب الباردة والثورة التحريرية (3AS + 4AM)
+  // =========================================================================
+  {
+    id: 'fc-hist-yalta',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '04 – 11 فيفري 1945',
+    back: 'مؤتمر يالطا بين ستالين وروزفلت وتشرشل: تقسيم مناطق النفوذ في ألمانيا وأوروبا والاتفاق على تأسيس هيئة الأمم المتحدة.',
+  },
+  {
+    id: 'fc-hist-un',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '24 أكتوبر 1945',
+    back: 'تأسيس هيئة الأمم المتحدة رسمياً لحفظ السلم والأمن الدوليين بعد الحرب العالمية الثانية.',
+  },
+  {
+    id: 'fc-hist-truman',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '12 مارس 1947',
+    back: 'إعلان مبدأ ترومان (سياسة الاحتواء): مساعدات مالية وعسكرية لتركيا واليونان لمنع المد الشيوعي.',
+  },
+  {
+    id: 'fc-hist-marshall',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '05 جوان 1947',
+    back: 'مشروع مارشال لإعادة إعمار اقتصاد أوروبا الغربية (أكثر من 12 مليار دولار) لربطها بالمعسكر الغربي.',
+  },
+  {
+    id: 'fc-hist-zhdanov',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '22 سبتمبر 1947',
+    back: 'إعلان مبدأ جدانوف السوفياتي الذي قسّم العالم إلى معسكرين (ديمقراطي اشتراكي وإمبريالي رأسمالي) ومهّد لمكتب الكومنفورم.',
+  },
+  {
+    id: 'fc-hist-nato',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '04 أفريل 1949',
+    back: 'تأسيس حلف الشمال الأطلسي (الناتو NATO) بقيادة الولايات المتحدة الأمريكية ومقره بروكسل.',
+  },
+  {
+    id: 'fc-hist-bandung',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '18 – 24 أفريل 1955',
+    back: 'مؤتمر باندونغ بإندونيسيا: ميلاد التضامن الأفروآسيوي والتمهيد لحركة عدم الانحياز.',
+  },
+  {
+    id: 'fc-hist-warsaw',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '14 ماي 1955',
+    back: 'تأسيس حلف وارسو العسكري بقيادة الاتحاد السوفياتي (وحُلَّ في 01 جويلية 1991).',
+  },
+  {
+    id: 'fc-hist-belgrade',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '01 – 06 سبتمبر 1961',
+    back: 'مؤتمر بلغراد وتأسيس حركة عدم الانحياز رسمياً (تبنّت الحياد الإيجابي تجاه المعسكرين).',
+  },
+  {
+    id: 'fc-hist-cuba',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '14 – 28 أكتوبر 1962',
+    back: 'أزمة الصواريخ في كوبا: أخطر أزمة في الحرب الباردة كادت تشعل حرباً نووية، وانتهت بتفاهم خروتشوف وكينيدي.',
+  },
+  {
+    id: 'fc-hist-berlin',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '09 نوفمبر 1989',
+    back: 'سقوط جدار برلين (بعد بنائه في 13 أوت 1961)، رمز انهيار المعسكر الشرقي.',
+  },
+  {
+    id: 'fc-hist-malta',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '03 – 04 ديسمبر 1989',
+    back: 'قمة مالطا بين بوش الأب وغورباتشوف وإعلان نهاية الحرب الباردة رسمياً.',
+  },
+  {
+    id: 'fc-hist-ussr',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '25 ديسمبر 1991',
+    back: 'التفكك الرسمي للاتحاد السوفياتي وزوال القطبية الثنائية وبروز الأحادية القطبية الأمريكية.',
+  },
+  {
+    id: 'fc-hist-nov54',
+    academicYears: ['3as_bac', '4am_bem'],
+    stream: ALL_STREAMS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '01 نوفمبر 1954',
+    back: 'اندلاع الثورة التحريرية الجزائرية المباركة وصدور بيان أول نوفمبر بقيادة جبهة التحرير الوطني.',
+  },
+  {
+    id: 'fc-hist-aug55',
+    academicYears: ['3as_bac', '4am_bem'],
+    stream: ALL_STREAMS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '20 أوت 1955',
+    back: 'هجومات الشمال القسنطيني بقيادة الشهيد زيغود يوسف لفك الحصار عن الأوراس وتأكيد شمولية الثورة.',
+  },
+  {
+    id: 'fc-hist-soummam',
+    academicYears: ['3as_bac', '4am_bem'],
+    stream: ALL_STREAMS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '20 أوت 1956',
+    back: 'انعقاد مؤتمر الصومام: هيكلة الثورة سياسياً وعسكرياً وإقرار أولوية الداخل على الخارج والسياسي على العسكري.',
+  },
+  {
+    id: 'fc-hist-gpra',
+    academicYears: ['3as_bac', '4am_bem'],
+    stream: ALL_STREAMS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '19 سبتمبر 1958',
+    back: 'تأسيس الحكومة المؤقتة للجمهورية الجزائرية (GPRA) برئاسة فرحات عباس لكسب الاعتراف الدولي.',
+  },
+  {
+    id: 'fc-hist-evian',
+    academicYears: ['3as_bac', '4am_bem'],
+    stream: ALL_STREAMS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '18 مارس 1962 / 19 مارس 1962',
+    back: 'توقيع اتفاقيات إيفيان الثانية (18 مارس) ودخول وقف إطلاق النار حيّز التنفيذ (19 مارس)، تلاه الاستقلال في 05 جويلية 1962.',
+  },
+  {
+    id: 'fc-hist-4am-1830',
+    academicYears: ['4am_bem'],
+    stream: ['middle_school'],
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '05 جويلية 1830',
+    back: 'توقيع معاهدة الاستسلام وسقوط الجزائر العاصمة بيد الاحتلال الفرنسي (بعد الإنزال بسيدي فرج يوم 14 جوان 1830).',
+  },
+  {
+    id: 'fc-hist-4am-tafna',
+    academicYears: ['4am_bem'],
+    stream: ['middle_school'],
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '30 ماي 1837',
+    back: 'معاهدة التافنة بين الأمير عبد القادر والجنرال بيجو: اعتراف فرنسا بدولة الأمير في ثلثي البلاد تقريباً.',
+  },
+  {
+    id: 'fc-hist-4am-1945',
+    academicYears: ['4am_bem'],
+    stream: ['middle_school'],
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '08 ماي 1945',
+    back: 'مجازر سطيف وقالمة وخراطة: نقطة تحول أكدت فشل النضال السلمي وحتمية الثورة المسلحة.',
+  },
+  {
+    id: 'fc-hist-1as-1453',
+    academicYears: ['1as'],
+    stream: ['scientific', 'literature'],
+    subject: 'التاريخ والجغرافيا',
+    category: 'dates',
+    front: '1453 م',
+    back: 'فتح القسطنطينية على يد السلطان العثماني محمد الفاتح، ويعدّه المؤرخون بداية العصر الحديث.',
+  },
+
+  // =========================================================================
+  // مصطلحات الجغرافيا والاقتصاد والقانون والشريعة
+  // =========================================================================
+  {
+    id: 'fc-geo-opec',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'terms',
+    front: 'منظمة الأوبك (OPEC)',
+    back: 'منظمة الدول المصدرة للنفط، تأسست ببغداد في 10 سبتمبر 1960 لتنظيم إنتاج وأسعار البترول وحماية مصالح أعضائها.',
+  },
+  {
+    id: 'fc-geo-idh',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'terms',
+    front: 'مؤشر التنمية البشرية (IDH)',
+    back: 'مؤشر إحصائي بين 0 و1 يقيس تقدّم الدولة بالاعتماد على 3 معايير: متوسط العمر المتوقع، التعليم، والدخل الفردي السنوي.',
+  },
+  {
+    id: 'fc-geo-bipolar',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'terms',
+    front: 'سياسة الاحتواء وملء الفراغ',
+    back: 'الاحتواء: تطويق الاتحاد السوفياتي بأحلاف ومشاريع (ترومان). ملء الفراغ: تعويض أمريكا للاستعمار الأوروبي المتراجع في العالم الثالث (أيزنهاور).',
+  },
+  {
+    id: 'fc-geo-stock',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'التاريخ والجغرافيا',
+    category: 'terms',
+    front: 'البورصة ومؤشر الدخل الوطني (PNB)',
+    back: 'البورصة: سوق مالية لتداول الأسهم والسندات وتحديد أسعار المواد الاستراتيجية. PNB: قيمة كل الثروة المنتجة من مواطني الدولة داخلها وخارجها خلال سنة.',
+  },
+  {
+    id: 'fc-isl-maqasid',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'العلوم الإسلامية',
+    category: 'terms',
+    front: 'ما هي الكليات الخمس (المقاصد الضرورية) ؟',
+    back: 'حفظ الدين، حفظ النفس، حفظ العقل، حفظ النسل (العرض)، وحفظ المال. تُقدَّم على الحاجيات والتحسينيات.',
+  },
+  {
+    id: 'fc-isl-riba',
+    academicYears: ['3as_bac'],
+    stream: ALL_3AS,
+    subject: 'العلوم الإسلامية',
+    category: 'terms',
+    front: 'الفرق بين ربا الفضل وربا النسيئة',
+    back: 'ربا الفضل: الزيادة في أحد البدلين عند اتحاد الجنس والعلة (يداً بيد). ربا النسيئة: التأخير في القبض عند اتحاد العلة.',
+  },
+  {
+    id: 'fc-law-spa',
+    academicYears: ['3as_bac'],
+    stream: ['management'],
+    subject: 'الاقتصاد والمناجمنت والقانون',
+    category: 'terms',
+    front: 'الفرق بين شركة التضامن (SNC) والمساهمة (SPA)',
+    back: 'SNC: شريكان فأكثر ومسؤولية غير محدودة وتضامنية. SPA: 7 مساهمين فأكثر ورأس مال مقسوم لأسهم ومسؤولية محدودة.',
+  },
+  {
+    id: 'fc-sci-codons',
+    academicYears: ['3as_bac'],
+    stream: ['scientific', 'math'],
+    subject: 'علوم الطبيعة والحياة',
+    category: 'terms',
+    front: 'رامزة البداية ورامزات التوقف الثلاث',
+    back: 'البداية: AUG (الميثيونين). التوقف: UAA، UAG، UGA (لا تُشفّر لأي حمض أميني).',
+  },
+
+  // =========================================================================
+  // قوانين وعلاقات الفيزياء والرياضيات والتخصصات (جميع المستويات)
+  // =========================================================================
+  {
+    id: 'fc-law-exp-limits',
+    academicYears: ['3as_bac'],
+    stream: ['scientific', 'math', 'tech_math', 'management'],
+    subject: 'الرياضيات',
+    category: 'laws',
+    front: 'نهايات التزايد المقارن للدالة الأسية $e^x$',
+    back: '$\\lim_{x\\to +\\infty} \\frac{e^x}{x^n} = +\\infty$ | $\\lim_{x\\to -\\infty} x^n e^x = 0$ | $\\lim_{x\\to 0} \\frac{e^x-1}{x} = 1$.',
+  },
+  {
+    id: 'fc-law-ln-limits',
+    academicYears: ['3as_bac'],
+    stream: ['scientific', 'math', 'tech_math', 'management'],
+    subject: 'الرياضيات',
+    category: 'laws',
+    front: 'نهايات التزايد المقارن للدالة $\\ln(x)$',
+    back: '$\\lim_{x\\to +\\infty} \\frac{\\ln x}{x^n} = 0$ | $\\lim_{x\\to 0^+} x^n \\ln x = 0$ | $\\lim_{x\\to 0} \\frac{\\ln(x+1)}{x} = 1$.',
+  },
+  {
+    id: 'fc-law-seq-sum',
+    academicYears: ['3as_bac', '2as'],
+    stream: ALL_3AS,
+    subject: 'الرياضيات',
+    category: 'laws',
+    front: 'مجموع حدود متتالية حسابية وهندسية',
+    back: 'حسابية: $S = \\frac{k}{2}(u_{\\text{أول}} + u_{\\text{أخير}})$ | هندسية ($q\\neq 1$): $S = v_{\\text{أول}} \\cdot \\frac{1-q^k}{1-q}$.',
+  },
+  {
+    id: 'fc-law-rc-tau',
+    academicYears: ['3as_bac'],
+    stream: SCI_3AS,
+    subject: 'العلوم الفيزيائية',
+    category: 'laws',
+    front: 'ثابت الزمن وحل شحن المكثفة $RC$',
+    back: '$\\tau = R \\cdot C$ | $u_C(t) = E(1 - e^{-t/\\tau})$ | عند $t = \\tau$: $u_C(\\tau) \\approx 0.63\\,E$.',
+  },
+  {
+    id: 'fc-law-rl-energy',
+    academicYears: ['3as_bac'],
+    stream: SCI_3AS,
+    subject: 'العلوم الفيزيائية',
+    category: 'laws',
+    front: 'ثابت الزمن والطاقة المخزنة في الوشيعة $RL$',
+    back: '$\\tau = \\frac{L}{R_T}$ | $E_L(t) = \\frac{1}{2} L i(t)^2$ (بالجول $J$).',
+  },
+  {
+    id: 'fc-law-nuclear',
+    academicYears: ['3as_bac'],
+    stream: SCI_3AS,
+    subject: 'العلوم الفيزيائية',
+    category: 'laws',
+    front: 'قانون التناقص الإشعاعي وزمن نصف العمر $t_{1/2}$',
+    back: '$N(t) = N_0 e^{-\\lambda t}$ | $A(t) = \\lambda N(t)$ | $t_{1/2} = \\frac{\\ln 2}{\\lambda}$.',
+  },
+  {
+    id: 'fc-law-kepler',
+    academicYears: ['3as_bac'],
+    stream: SCI_3AS,
+    subject: 'العلوم الفيزيائية',
+    category: 'laws',
+    front: 'سرعة القمر الصناعي والقانون الثالث لكبلر',
+    back: '$v = \\sqrt{\\frac{GM}{r}}$ | $\\frac{T^2}{r^3} = \\frac{4\\pi^2}{GM} = \\text{ثابت}$.',
+  },
+  {
+    id: 'fc-law-triphase',
+    academicYears: ['3as_bac'],
+    stream: ['tech_math'],
+    subject: 'التكنولوجيا (الهندسة الكهربائية)',
+    category: 'laws',
+    front: 'الاستطاعات في النظام ثلاثي الطور المتوازن',
+    back: '$U = V\\sqrt{3}$ | $P = \\sqrt{3} U I \\cos\\varphi$ | $Q = \\sqrt{3} U I \\sin\\varphi$ | $S = \\sqrt{P^2+Q^2}$.',
+  },
+  {
+    id: 'fc-law-rdm',
+    academicYears: ['3as_bac'],
+    stream: ['tech_math'],
+    subject: 'التكنولوجيا (الهندسة المدنية)',
+    category: 'laws',
+    front: 'قانون هوك وشرط المقاومة في الشد البسيط',
+    back: '$\\sigma = \\frac{N}{S} \\le \\bar{\\sigma}$ | $\\sigma = E \\cdot \\frac{\\Delta L}{L_0}$ | العزم التربيعي للمستطيل: $I_G = \\frac{bh^3}{12}$.',
+  },
+  {
+    id: 'fc-law-4am-geo',
+    academicYears: ['4am_bem'],
+    stream: ['middle_school'],
+    subject: 'الرياضيات',
+    category: 'laws',
+    front: 'المسافة ومنتصف قطعة في معلم متعامد متجانس (4AM)',
+    back: '$AB = \\sqrt{(x_B-x_A)^2 + (y_B-y_A)^2}$ | $M\\left(\\frac{x_A+x_B}{2}; \\frac{y_A+y_B}{2}\\right)$.',
+  },
+  {
+    id: 'fc-law-4am-arch',
+    academicYears: ['4am_bem'],
+    stream: ['middle_school'],
+    subject: 'العلوم الفيزيائية',
+    category: 'laws',
+    front: 'قانون الثقل ودافعة أرخميدس (4AM)',
+    back: 'الثقل: $P = m \\cdot g$ | دافعة أرخميدس: $F_A = \\rho_{\\text{سائل}} \\cdot V_{\\text{مغمور}} \\cdot g$.',
+  },
+  {
+    id: 'fc-law-1as-trig',
+    academicYears: ['1as', '2as', '3as_bac'],
+    stream: ALL_STREAMS,
+    subject: 'الرياضيات',
+    category: 'laws',
+    front: 'العلاقة الأساسية للحساب المثلثي وقيم $\\frac{\\pi}{6}, \\frac{\\pi}{4}, \\frac{\\pi}{3}$',
+    back: '$\\cos^2 x + \\sin^2 x = 1$ | $\\sin 30^\\circ = \\frac{1}{2}$، $\\sin 45^\\circ = \\frac{\\sqrt{2}}{2}$، $\\sin 60^\\circ = \\frac{\\sqrt{3}}{2}$.',
+  },
+  {
+    id: 'fc-law-1as-mole',
+    academicYears: ['1as', '2as', '3as_bac'],
+    stream: ['scientific', 'math', 'tech_math'],
+    subject: 'العلوم الفيزيائية',
+    category: 'laws',
+    front: 'قوانين كمية المادة $n$ الأربعة',
+    back: '$n = \\frac{m}{M} = \\frac{V_g}{V_M} = C \\cdot V = \\frac{N}{N_A}$.',
+  },
+  {
+    id: 'fc-law-all-bilan',
+    academicYears: ['3as_bac'],
+    stream: ['management'],
+    subject: 'التسيير المحاسبي والمالي',
+    category: 'laws',
+    front: 'مؤشرات التوازن المالي في الميزانية الوظيفية',
+    back: '$FRNG = \\text{موارد ثابتة} - \\text{استخدامات ثابتة}$ | $TN = FRNG - BFR$.',
+  },
+];
+
+export const FLASHCARDS_DATA: FlashcardItem[] = [
+  ...BASE_FLASHCARDS_DATA,
+  ...FLASHCARDS_EXPANSION,
+  ...FLASHCARDS_EXPANSION_B,
+  ...FLASHCARDS_EXPANSION_C,
+  ...FLASHCARDS_EXPANSION_D,
+  ...FLASHCARDS_EXPANSION_E,
+  ...FLASHCARDS_EXPANSION_F,
+];

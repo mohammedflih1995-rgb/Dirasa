@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user-scoped container keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "UserAppData": {
+      "title": "UserAppData",
+      "description": "Private cloud-synced study state (notes, grades, pomodoro, progress, spacedRepetition, achievements, activity, teachersLibrary).",
+      "type": "object",
+      "properties": {
+        "data": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["data", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Owner-only list of blocked user UIDs preventing friend requests and direct messages.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "blockedStudentId": { "type": "string" },
+        "blockedName": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUid", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "User or content safety report submitted by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "reporterStudentId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["user", "review", "reply", "message", "group"] },
+        "targetId": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "targetName": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
+    },
+    "StudentPublicCard": {
+      "title": "StudentPublicCard",
+      "description": "Minimal non-PII discovery card for finding study partners by studentId or username.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "studentId": { "type": "string" },
+        "name": { "type": "string" },
+        "username": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "stream": { "type": "string" },
+        "techBranch": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "studentId", "name", "username", "academicYear", "stream", "updatedAt"]
+    },
+    "StudentPrivateProfile": {
+      "title": "StudentPrivateProfile",
+      "description": "Owner-only private profile details (email, wilaya, targetGrade, bio, note).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "email": { "type": "string" },
+        "wilaya": { "type": "string" },
+        "targetGrade": { "type": "string" },
+        "bio": { "type": "string" },
+        "note": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Pairwise friendship document keyed by sorted uid1_uid2.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "receiverUid": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "senderId": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderStream": { "type": "string" },
+        "receiverId": { "type": "string" },
+        "receiverUsername": { "type": "string" },
+        "receiverName": { "type": "string" },
+        "receiverStream": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "date": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "receiverUid", "participantUids", "status", "date", "createdAt", "updatedAt"]
+    },
+    "DirectChat": {
+      "title": "DirectChat",
+      "description": "Private 1-on-1 chat between accepted, unblocked friends.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "participants": { "type": "array", "items": { "type": "object" } },
+        "lastMessage": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantUids", "participants", "lastMessage", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message inside a directChat or studyGroup.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderStudentId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "text": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "audioUrl": { "type": "string" },
+        "audioDuration": { "type": "number" },
+        "imageUrl": { "type": "string" },
+        "links": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "senderUid", "senderName", "senderUsername", "text", "timestamp", "createdAt"]
+    },
+    "StudyGroup": {
+      "title": "StudyGroup",
+      "description": "Collaborative study group with member-only access and self-leave.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "members": { "type": "array", "items": { "type": "object" } },
+        "name": { "type": "string" },
+        "emoji": { "type": "string" },
+        "subject": { "type": "string" },
+        "goal": { "type": "string" },
+        "stream": { "type": "string" },
+        "progressPercent": { "type": "number" },
+        "lastMessage": { "type": "object" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "creatorUid", "memberUids", "members", "name", "emoji", "subject", "goal", "stream", "progressPercent", "createdAt", "updatedAt"]
+    },
+    "AppReview": {
+      "title": "AppReview",
+      "description": "Student review and rating of the application.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "studentId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "stream": { "type": "string" },
+        "targetGrade": { "type": "string" },
+        "studentNote": { "type": "string" },
+        "rating": { "type": "number" },
+        "tag": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "studentId", "authorName", "stream", "rating", "tag", "content", "createdAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com", "anonymous"]
+  },
+  "firestore": {
+    "/users/{uid}/aiChat/{docId}": {
+      "schema": "UserAccount",
+      "description": "Owner-only AI chat history and saved sessions."
+    },
+    "/users/{uid}/schedule/{docId}": {
+      "schema": "UserAccount",
+      "description": "Owner-only weekly study schedule."
+    },
+    "/users/{uid}/blockedUsers/{blockedUid}": {
+      "schema": "BlockedUser",
+      "description": "Owner-only blocked user list."
+    },
+    "/users/{uid}/appData/{docId}": {
+      "schema": "UserAppData",
+      "description": "Owner-only cloud sync for notes, grades, pomodoro, progress, spacedRepetition, achievements, activity, and teachersLibrary."
+    },
+    "/students/{studentId}": {
+      "schema": "StudentPublicCard",
+      "description": "Public discovery card without private PII."
+    },
+    "/students/{studentId}/private/profile": {
+      "schema": "StudentPrivateProfile",
+      "description": "Owner-only private profile details."
+    },
+    "/friendRequests/{reqId}": {
+      "schema": "FriendRequest",
+      "description": "Deterministic pairwise friend requests and accepted friendships."
+    },
+    "/directChats/{chatId}": {
+      "schema": "DirectChat",
+      "description": "Private 1-on-1 chat metadata between accepted unblocked friends."
+    },
+    "/directChats/{chatId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Direct chat messages."
+    },
+    "/studyGroups/{groupId}": {
+      "schema": "StudyGroup",
+      "description": "Collaborative study groups."
+    },
+    "/studyGroups/{groupId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Study group messages."
+    },
+    "/app_reviews/{reviewId}": {
+      "schema": "AppReview",
+      "description": "Student app reviews."
+    },
+    "/app_reviews/{reviewId}/votes/{voterUid}": {
+      "schema": "UserAccount",
+      "description": "Per-user like/dislike votes on reviews."
+    },
+    "/app_reviews/{reviewId}/replies/{replyId}": {
+      "schema": "AppReview",
+      "description": "Replies on app reviews."
+    },
+    "/reports/{reportId}": {
+      "schema": "Report",
+      "description": "User and content moderation reports."
+    }
+  }
+}

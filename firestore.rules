@@ -1,0 +1,671 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ================================
+    // Helper Functions
+    // ================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isGoogleUser() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function optStr(d, k, max) {
+      return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= max);
+    }
+
+    function isUidInPairId(pairId) {
+      return pairId.split('_').size() == 2 && request.auth.uid in pairId.split('_');
+    }
+
+    function areAcceptedFriends(pairId) {
+      return exists(/databases/$(database)/documents/friendRequests/$(pairId))
+        && get(/databases/$(database)/documents/friendRequests/$(pairId)).data.status == 'accepted'
+        && request.auth.uid in get(/databases/$(database)/documents/friendRequests/$(pairId)).data.participantUids;
+    }
+
+    function isStudentOwner(studentId) {
+      return exists(/databases/$(database)/documents/students/$(studentId))
+        && get(/databases/$(database)/documents/students/$(studentId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isDirectChatParticipant(chatId) {
+      return exists(/databases/$(database)/documents/directChats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/directChats/$(chatId)).data.participantUids;
+    }
+
+    function isGroupMember(groupId) {
+      return exists(/databases/$(database)/documents/studyGroups/$(groupId))
+        && (
+          get(/databases/$(database)/documents/studyGroups/$(groupId)).data.creatorUid == request.auth.uid
+          || request.auth.uid in get(/databases/$(database)/documents/studyGroups/$(groupId)).data.memberUids
+        );
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == '0flimoh0@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBlockedBetween(uid1, uid2) {
+      return exists(/databases/$(database)/documents/users/$(uid1)/blockedUsers/$(uid2))
+        || exists(/databases/$(database)/documents/users/$(uid2)/blockedUsers/$(uid1));
+    }
+
+    // ================================
+    // Connection Health Probe
+    // ================================
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // ================================
+    // Private User-Scoped Data (AI Chat, Schedule, AppData, Blocked Users)
+    // Never reads resource.data so first reads/writes for new users always succeed
+    // ================================
+    match /users/{uid} {
+      allow read, write: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+
+      match /aiChat/{docId} {
+        allow get, list, delete: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && (docId == 'history' || docId == 'sessions');
+
+        allow create, update: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && (
+            (
+              docId == 'history'
+              && incoming().keys().hasAll(['messages', 'updatedAt'])
+              && incoming().keys().hasOnly(['messages', 'updatedAt'])
+              && incoming().messages is list
+              && incoming().updatedAt is timestamp
+            ) || (
+              docId == 'sessions'
+              && incoming().keys().hasAll(['sessions', 'updatedAt'])
+              && incoming().keys().hasOnly(['sessions', 'updatedAt'])
+              && incoming().sessions is list
+              && incoming().updatedAt is timestamp
+            )
+          );
+      }
+
+      match /schedule/{docId} {
+        allow get, list, delete: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && docId == 'main';
+
+        allow create, update: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && docId == 'main'
+          && incoming().keys().hasAll(['slots', 'totalSlots', 'updatedAt'])
+          && incoming().keys().hasOnly(['slots', 'totalSlots', 'updatedAt'])
+          && incoming().slots is list
+          && incoming().totalSlots is number
+          && incoming().updatedAt is timestamp;
+      }
+
+      match /blockedUsers/{blockedUid} {
+        allow get, list, delete: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(blockedUid)
+          && request.auth.uid == uid;
+
+        allow create, update: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(blockedUid)
+          && request.auth.uid == uid
+          && blockedUid != uid
+          && incoming().keys().hasAll(['blockedUid', 'createdAt'])
+          && incoming().keys().hasOnly(['blockedUid', 'blockedStudentId', 'blockedName', 'reason', 'createdAt'])
+          && incoming().blockedUid == blockedUid
+          && optStr(incoming(), 'blockedStudentId', 64)
+          && optStr(incoming(), 'blockedName', 100)
+          && optStr(incoming(), 'reason', 200)
+          && incoming().createdAt == request.time;
+      }
+
+      match /appData/{docId} {
+        allow get, list, delete: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && docId in ['notes', 'grades', 'pomodoro', 'progress', 'spacedRepetition', 'achievements', 'activity', 'teachersLibrary'];
+
+        allow create, update: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && docId in ['notes', 'grades', 'pomodoro', 'progress', 'spacedRepetition', 'achievements', 'activity', 'teachersLibrary']
+          && incoming().keys().hasAll(['data', 'updatedAt'])
+          && incoming().keys().hasOnly(['data', 'updatedAt'])
+          && incoming().updatedAt is timestamp;
+      }
+    }
+
+    // ================================
+    // Students: Public Discovery Card + Private Profile Subcollection
+    // ================================
+    match /students/{studentId} {
+      // Allow get without reading resource.data so studentId collision checks work before creation
+      allow get: if isSignedIn() && isValidId(studentId);
+      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 20;
+
+      allow create: if isSignedIn()
+        && isValidId(studentId)
+        && incoming().keys().hasAll(['ownerUid', 'studentId', 'name', 'username', 'academicYear', 'stream', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerUid', 'studentId', 'name', 'username', 'academicYear', 'stream', 'techBranch', 'updatedAt'])
+        && incoming().ownerUid == request.auth.uid
+        && incoming().studentId == studentId
+        && isNonEmptyString(incoming().name, 100)
+        && isNonEmptyString(incoming().username, 60)
+        && isNonEmptyString(incoming().academicYear, 30)
+        && isNonEmptyString(incoming().stream, 40)
+        && optStr(incoming(), 'techBranch', 40)
+        && incoming().updatedAt is timestamp;
+
+      allow update: if isSignedIn()
+        && isValidId(studentId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().studentId == existing().studentId
+        && incoming().keys().hasAll(['ownerUid', 'studentId', 'name', 'username', 'academicYear', 'stream', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerUid', 'studentId', 'name', 'username', 'academicYear', 'stream', 'techBranch', 'updatedAt'])
+        && isNonEmptyString(incoming().name, 100)
+        && isNonEmptyString(incoming().username, 60)
+        && isNonEmptyString(incoming().academicYear, 30)
+        && isNonEmptyString(incoming().stream, 40)
+        && optStr(incoming(), 'techBranch', 40)
+        && incoming().updatedAt is timestamp;
+
+      allow delete: if isSignedIn()
+        && isValidId(studentId)
+        && existing().ownerUid == request.auth.uid;
+
+      // Owner-only private PII (email, wilaya, targetGrade, bio, note)
+      match /private/{docId} {
+        allow get: if isSignedIn()
+          && isValidId(studentId)
+          && docId == 'profile'
+          && isStudentOwner(studentId);
+        allow list: if false;
+        allow create, update: if isSignedIn()
+          && isValidId(studentId)
+          && docId == 'profile'
+          && isStudentOwner(studentId)
+          && incoming().keys().hasAll(['ownerUid', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerUid', 'email', 'wilaya', 'targetGrade', 'bio', 'note', 'updatedAt'])
+          && incoming().ownerUid == request.auth.uid
+          && optStr(incoming(), 'email', 160)
+          && optStr(incoming(), 'wilaya', 80)
+          && optStr(incoming(), 'targetGrade', 20)
+          && optStr(incoming(), 'bio', 500)
+          && optStr(incoming(), 'note', 500)
+          && incoming().updatedAt is timestamp;
+        allow delete: if isSignedIn()
+          && isValidId(studentId)
+          && docId == 'profile'
+          && isStudentOwner(studentId);
+      }
+    }
+
+    // ================================
+    // Friend Requests (Deterministic ID: uid1_uid2 sorted)
+    // ================================
+    match /friendRequests/{reqId} {
+      allow get: if isSignedIn()
+        && isValidId(reqId)
+        && (resource == null ? isUidInPairId(reqId) : (request.auth.uid in existing().participantUids));
+
+      allow list: if isSignedIn()
+        && request.auth.uid in existing().participantUids;
+
+      allow create: if isGoogleUser()
+        && isValidId(reqId)
+        && incoming().keys().hasAll([
+          'id', 'senderUid', 'receiverUid', 'participantUids',
+          'senderId', 'senderUsername', 'senderName', 'senderStream',
+          'receiverId', 'receiverUsername', 'receiverName', 'receiverStream',
+          'status', 'date', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'id', 'senderUid', 'receiverUid', 'participantUids',
+          'senderId', 'senderUsername', 'senderName', 'senderStream',
+          'receiverId', 'receiverUsername', 'receiverName', 'receiverStream',
+          'status', 'date', 'createdAt', 'updatedAt'
+        ])
+        && incoming().id == reqId
+        && incoming().senderUid == request.auth.uid
+        && isNonEmptyString(incoming().receiverUid, 128)
+        && incoming().receiverUid != request.auth.uid
+        && isValidId(incoming().senderId)
+        && incoming().senderId.size() <= 64
+        && isStudentOwner(incoming().senderId)
+        && isValidId(incoming().receiverId)
+        && incoming().receiverId.size() <= 64
+        && exists(/databases/$(database)/documents/students/$(incoming().receiverId))
+        && get(/databases/$(database)/documents/students/$(incoming().receiverId)).data.ownerUid == incoming().receiverUid
+        && incoming().participantUids is list
+        && incoming().participantUids.size() == 2
+        && reqId.split('_').size() == 2
+        && incoming().participantUids[0] == reqId.split('_')[0]
+        && incoming().participantUids[1] == reqId.split('_')[1]
+        && incoming().participantUids[0] < incoming().participantUids[1]
+        && request.auth.uid in incoming().participantUids
+        && incoming().receiverUid in incoming().participantUids
+        && incoming().status == 'pending'
+        && isNonEmptyString(incoming().senderUsername, 60)
+        && isNonEmptyString(incoming().senderName, 100)
+        && isNonEmptyString(incoming().senderStream, 40)
+        && isNonEmptyString(incoming().receiverUsername, 60)
+        && isNonEmptyString(incoming().receiverName, 100)
+        && isNonEmptyString(incoming().receiverStream, 40)
+        && isNonEmptyString(incoming().date, 40)
+        && !isBlockedBetween(request.auth.uid, incoming().receiverUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isGoogleUser()
+        && isValidId(reqId)
+        && existing().status == 'pending'
+        && existing().receiverUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().status in ['accepted', 'declined']
+        && incoming().updatedAt is timestamp;
+
+      allow delete: if isSignedIn()
+        && isValidId(reqId)
+        && request.auth.uid in existing().participantUids;
+    }
+
+    // ================================
+    // Direct Chats & Messages (Same Deterministic pairId, Accepted Friends Only)
+    // ================================
+    match /directChats/{chatId} {
+      allow get: if isSignedIn()
+        && isValidId(chatId)
+        && (resource == null
+          ? (isUidInPairId(chatId) && areAcceptedFriends(chatId))
+          : (request.auth.uid in existing().participantUids));
+
+      allow list: if isSignedIn()
+        && request.auth.uid in existing().participantUids;
+
+      allow create: if isGoogleUser()
+        && isValidId(chatId)
+        && areAcceptedFriends(chatId)
+        && incoming().keys().hasAll(['id', 'participantUids', 'participants', 'lastMessage', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'participantUids', 'participants', 'lastMessage', 'updatedAt'])
+        && incoming().id == chatId
+        && incoming().participantUids is list
+        && incoming().participantUids.size() == 2
+        && incoming().participantUids == get(/databases/$(database)/documents/friendRequests/$(chatId)).data.participantUids
+        && request.auth.uid in incoming().participantUids
+        && incoming().participants is list
+        && incoming().participants.size() <= 2
+        && incoming().lastMessage is map
+        && incoming().updatedAt is timestamp;
+
+      allow update: if isGoogleUser()
+        && isValidId(chatId)
+        && areAcceptedFriends(chatId)
+        && request.auth.uid in existing().participantUids
+        && incoming().id == existing().id
+        && incoming().participantUids == existing().participantUids
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'updatedAt', 'participants'])
+        && incoming().participants is list
+        && incoming().participants.size() <= 2
+        && incoming().lastMessage is map
+        && incoming().updatedAt is timestamp;
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn()
+          && isValidId(chatId)
+          && isDirectChatParticipant(chatId);
+
+        allow create: if isGoogleUser()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && areAcceptedFriends(chatId)
+          && isDirectChatParticipant(chatId)
+          && incoming().keys().hasAll(['id', 'senderUid', 'senderId', 'senderName', 'senderUsername', 'text', 'timestamp', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'senderUid', 'senderId', 'senderName', 'senderUsername', 'text', 'timestamp', 'createdAt', 'audioUrl', 'audioDuration', 'imageUrl', 'links'])
+          && incoming().id == messageId
+          && incoming().senderUid == request.auth.uid
+          && isNonEmptyString(incoming().senderId, 64)
+          && isNonEmptyString(incoming().senderName, 100)
+          && isNonEmptyString(incoming().senderUsername, 60)
+          && incoming().text is string
+          && incoming().text.size() <= 5000
+          && isNonEmptyString(incoming().timestamp, 40)
+          && !isBlockedBetween(
+            get(/databases/$(database)/documents/directChats/$(chatId)).data.participantUids[0],
+            get(/databases/$(database)/documents/directChats/$(chatId)).data.participantUids[1]
+          )
+          && incoming().createdAt == request.time
+          && optStr(incoming(), 'audioUrl', 800000)
+          && (!('audioDuration' in incoming()) || (incoming().audioDuration is number && incoming().audioDuration >= 0))
+          && optStr(incoming(), 'imageUrl', 800000)
+          && (!('links' in incoming()) || (incoming().links is list && incoming().links.size() <= 20));
+
+        allow update: if isGoogleUser()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && areAcceptedFriends(chatId)
+          && isDirectChatParticipant(chatId)
+          && existing().senderUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isEdited', 'editedAt'])
+          && isNonEmptyString(incoming().text, 5000)
+          && incoming().isEdited == true
+          && incoming().editedAt is timestamp;
+
+        allow delete: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isDirectChatParticipant(chatId)
+          && existing().senderUid == request.auth.uid;
+      }
+    }
+
+    // ================================
+    // Study Groups & Messages Subcollection
+    // ================================
+    match /studyGroups/{groupId} {
+      allow get: if isSignedIn()
+        && isValidId(groupId)
+        && resource != null
+        && (existing().creatorUid == request.auth.uid || request.auth.uid in existing().memberUids);
+
+      allow list: if isSignedIn()
+        && request.auth.uid in existing().memberUids;
+
+      allow create: if isGoogleUser()
+        && isValidId(groupId)
+        && incoming().keys().hasAll(['id', 'creatorUid', 'memberUids', 'name', 'emoji', 'subject', 'goal', 'stream', 'createdAt', 'progressPercent', 'members', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'creatorUid', 'memberUids', 'name', 'emoji', 'subject', 'goal', 'stream', 'createdAt', 'progressPercent', 'members', 'lastMessage', 'updatedAt'])
+        && incoming().id == groupId
+        && incoming().creatorUid == request.auth.uid
+        && incoming().memberUids is list
+        && incoming().memberUids.size() >= 1
+        && incoming().memberUids.size() <= 50
+        && request.auth.uid in incoming().memberUids
+        && incoming().members is list
+        && incoming().members.size() >= 1
+        && incoming().members.size() <= 50
+        && isNonEmptyString(incoming().name, 120)
+        && isNonEmptyString(incoming().emoji, 16)
+        && isNonEmptyString(incoming().subject, 100)
+        && isNonEmptyString(incoming().goal, 300)
+        && isNonEmptyString(incoming().stream, 40)
+        && isNonEmptyString(incoming().createdAt, 40)
+        && incoming().progressPercent is number
+        && (!('lastMessage' in incoming()) || incoming().lastMessage is map)
+        && incoming().updatedAt is timestamp;
+
+      allow update: if isGoogleUser()
+        && isValidId(groupId)
+        && (
+          // 1) Creator update
+          (
+            existing().creatorUid == request.auth.uid
+            && incoming().creatorUid == existing().creatorUid
+            && incoming().id == existing().id
+            && incoming().memberUids is list
+            && incoming().memberUids.size() >= 1
+            && incoming().memberUids.size() <= 50
+            && existing().creatorUid in incoming().memberUids
+            && incoming().members is list
+            && incoming().members.size() >= 1
+            && incoming().members.size() <= 50
+            && incoming().keys().hasAll(['id', 'creatorUid', 'memberUids', 'name', 'emoji', 'subject', 'goal', 'stream', 'createdAt', 'progressPercent', 'members', 'updatedAt'])
+            && incoming().keys().hasOnly(['id', 'creatorUid', 'memberUids', 'name', 'emoji', 'subject', 'goal', 'stream', 'createdAt', 'progressPercent', 'members', 'lastMessage', 'updatedAt'])
+            && isNonEmptyString(incoming().name, 120)
+            && isNonEmptyString(incoming().emoji, 16)
+            && isNonEmptyString(incoming().subject, 100)
+            && isNonEmptyString(incoming().goal, 300)
+            && isNonEmptyString(incoming().stream, 40)
+            && isNonEmptyString(incoming().createdAt, 40)
+            && incoming().progressPercent is number
+            && (!('lastMessage' in incoming()) || incoming().lastMessage is map)
+            && incoming().updatedAt is timestamp
+          ) ||
+          // 2) Member updating lastMessage on new message
+          (
+            request.auth.uid in existing().memberUids
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'updatedAt'])
+            && incoming().lastMessage is map
+            && incoming().updatedAt is timestamp
+          ) ||
+          // 3) Non-creator member Self-Leave (removes only their own uid from memberUids & members)
+          (
+            existing().creatorUid != request.auth.uid
+            && request.auth.uid in existing().memberUids
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt'])
+            && incoming().memberUids is list
+            && incoming().memberUids.size() == existing().memberUids.size() - 1
+            && incoming().memberUids.size() >= 1
+            && !(request.auth.uid in incoming().memberUids)
+            && existing().memberUids.hasAll(incoming().memberUids)
+            && existing().memberUids.toSet().difference(incoming().memberUids.toSet()) == [request.auth.uid].toSet()
+            && incoming().members is list
+            && incoming().members.size() == existing().members.size() - 1
+            && incoming().members.size() >= 1
+            && existing().members.hasAll(incoming().members)
+            && incoming().updatedAt is timestamp
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(groupId)
+        && existing().creatorUid == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn()
+          && isValidId(groupId)
+          && isGroupMember(groupId);
+
+        allow create: if isGoogleUser()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && isGroupMember(groupId)
+          && incoming().keys().hasAll(['id', 'senderUid', 'senderUsername', 'senderName', 'text', 'timestamp', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'senderUid', 'senderStudentId', 'senderUsername', 'senderName', 'text', 'timestamp', 'createdAt', 'audioUrl', 'audioDuration', 'imageUrl', 'links'])
+          && incoming().id == messageId
+          && incoming().senderUid == request.auth.uid
+          && optStr(incoming(), 'senderStudentId', 64)
+          && isNonEmptyString(incoming().senderUsername, 60)
+          && isNonEmptyString(incoming().senderName, 100)
+          && incoming().text is string
+          && incoming().text.size() <= 5000
+          && isNonEmptyString(incoming().timestamp, 40)
+          && incoming().createdAt == request.time
+          && optStr(incoming(), 'audioUrl', 800000)
+          && (!('audioDuration' in incoming()) || (incoming().audioDuration is number && incoming().audioDuration >= 0))
+          && optStr(incoming(), 'imageUrl', 800000)
+          && (!('links' in incoming()) || (incoming().links is list && incoming().links.size() <= 20));
+
+        allow update: if isGoogleUser()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && isGroupMember(groupId)
+          && existing().senderUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isEdited', 'editedAt'])
+          && isNonEmptyString(incoming().text, 5000)
+          && incoming().isEdited == true
+          && incoming().editedAt is timestamp;
+
+        allow delete: if isSignedIn()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && isGroupMember(groupId)
+          && existing().senderUid == request.auth.uid;
+      }
+    }
+
+    // ================================
+    // App Reviews, Votes Subcollection, Replies Subcollection
+    // ================================
+    match /app_reviews/{reviewId} {
+      allow get: if isSignedIn() && isValidId(reviewId);
+      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 50;
+
+      allow create: if isGoogleUser()
+        && isValidId(reviewId)
+        && incoming().keys().hasAll(['id', 'ownerUid', 'studentId', 'authorName', 'stream', 'rating', 'tag', 'content', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'ownerUid', 'studentId', 'authorName', 'academicYear', 'stream', 'targetGrade', 'studentNote', 'rating', 'tag', 'content', 'createdAt'])
+        && incoming().id == reviewId
+        && incoming().ownerUid == request.auth.uid
+        && isNonEmptyString(incoming().studentId, 64)
+        && isNonEmptyString(incoming().authorName, 100)
+        && isNonEmptyString(incoming().stream, 60)
+        && incoming().rating is number
+        && incoming().rating >= 1 && incoming().rating <= 5
+        && isNonEmptyString(incoming().tag, 80)
+        && isNonEmptyString(incoming().content, 2000)
+        && optStr(incoming(), 'academicYear', 60)
+        && optStr(incoming(), 'targetGrade', 20)
+        && optStr(incoming(), 'studentNote', 300)
+        && incoming().createdAt == request.time;
+
+      allow update: if isGoogleUser()
+        && isValidId(reviewId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().keys().hasAll(['id', 'ownerUid', 'studentId', 'authorName', 'stream', 'rating', 'tag', 'content', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'ownerUid', 'studentId', 'authorName', 'academicYear', 'stream', 'targetGrade', 'studentNote', 'rating', 'tag', 'content', 'createdAt'])
+        && isNonEmptyString(incoming().authorName, 100)
+        && isNonEmptyString(incoming().stream, 60)
+        && incoming().rating is number
+        && incoming().rating >= 1 && incoming().rating <= 5
+        && isNonEmptyString(incoming().tag, 80)
+        && isNonEmptyString(incoming().content, 2000)
+        && optStr(incoming(), 'academicYear', 60)
+        && optStr(incoming(), 'targetGrade', 20)
+        && optStr(incoming(), 'studentNote', 300);
+
+      allow delete: if isSignedIn()
+        && isValidId(reviewId)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      match /votes/{voterUid} {
+        allow get, list: if isSignedIn() && isValidId(reviewId);
+        allow create, update: if isGoogleUser()
+          && isValidId(reviewId)
+          && isValidId(voterUid)
+          && request.auth.uid == voterUid
+          && exists(/databases/$(database)/documents/app_reviews/$(reviewId))
+          && incoming().keys().hasAll(['ownerUid', 'voterUid', 'vote', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerUid', 'voterUid', 'vote', 'updatedAt'])
+          && incoming().ownerUid == request.auth.uid
+          && incoming().voterUid == request.auth.uid
+          && incoming().vote in ['like', 'dislike']
+          && incoming().updatedAt is timestamp;
+        allow delete: if isSignedIn()
+          && isValidId(reviewId)
+          && isValidId(voterUid)
+          && request.auth.uid == voterUid
+          && existing().ownerUid == request.auth.uid;
+      }
+
+      match /replies/{replyId} {
+        allow get, list: if isSignedIn() && isValidId(reviewId);
+        allow create: if isGoogleUser()
+          && isValidId(reviewId)
+          && isValidId(replyId)
+          && exists(/databases/$(database)/documents/app_reviews/$(reviewId))
+          && incoming().keys().hasAll(['id', 'ownerUid', 'studentId', 'authorName', 'content', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'ownerUid', 'studentId', 'authorName', 'stream', 'content', 'createdAt'])
+          && incoming().id == replyId
+          && incoming().ownerUid == request.auth.uid
+          && isNonEmptyString(incoming().studentId, 64)
+          && isNonEmptyString(incoming().authorName, 100)
+          && isNonEmptyString(incoming().content, 1000)
+          && optStr(incoming(), 'stream', 60)
+          && incoming().createdAt == request.time;
+        allow update: if isGoogleUser()
+          && isValidId(reviewId)
+          && isValidId(replyId)
+          && existing().ownerUid == request.auth.uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().id == existing().id
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content'])
+          && isNonEmptyString(incoming().content, 1000);
+        allow delete: if isSignedIn()
+          && isValidId(reviewId)
+          && isValidId(replyId)
+          && (existing().ownerUid == request.auth.uid || isAdmin());
+      }
+    }
+
+    // ================================
+    // Safety Reports (User / Review / Reply / Message / Group)
+    // ================================
+    match /reports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && (resource == null || existing().reporterUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (existing().reporterUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && isValidId(reportId)
+        && incoming().keys().hasAll(['id', 'reporterUid', 'targetType', 'targetId', 'reason', 'status', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterStudentId', 'targetType', 'targetId', 'targetUid', 'targetName', 'reason', 'details', 'status', 'createdAt'])
+        && incoming().id == reportId
+        && incoming().reporterUid == request.auth.uid
+        && optStr(incoming(), 'reporterStudentId', 64)
+        && incoming().targetType in ['user', 'review', 'reply', 'message', 'group']
+        && isNonEmptyString(incoming().targetId, 160)
+        && optStr(incoming(), 'targetUid', 128)
+        && optStr(incoming(), 'targetName', 120)
+        && isNonEmptyString(incoming().reason, 120)
+        && optStr(incoming(), 'details', 1000)
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && incoming().status in ['open', 'reviewed', 'resolved', 'dismissed'];
+
+      allow delete: if isSignedIn()
+        && isValidId(reportId)
+        && (existing().reporterUid == request.auth.uid || isAdmin());
+    }
+
+    // ================================
+    // Default Deny Everything Else
+    // ================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
