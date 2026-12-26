@@ -197,7 +197,6 @@ export const MotivationalCorner: React.FC<MotivationalCornerProps> = React.memo(
     setSpeakingTarget(targetKey);
     setIsSpeakingThisMessage(true);
     algerianTeacherVoice.speak(text, {
-      instant: true,
       onStart: () => {
         setIsSpeakingThisMessage(true);
         setSpeakingTarget(targetKey);

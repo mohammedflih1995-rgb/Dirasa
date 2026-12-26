@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Bell,
   BellRing,
@@ -28,6 +28,12 @@ import {
 } from '../utils/browserNotification';
 import { screenWakeLock } from '../utils/wakeLock';
 import { soundEngine, ALERT_TONES_LIST, AlertToneId } from '../utils/audio';
+import {
+  getLocalNotificationCapabilities,
+  downloadStudyAlarmsICS,
+  registerPeriodicAlarmSync,
+  type LocalNotificationCapabilities,
+} from '../utils/localNotificationBridge';
 
 interface NotificationSettingsModalProps {
   isOpen: boolean;
@@ -57,11 +63,22 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     screenWakeLock.isActive()
   );
   const [testLockscreenMsg, setTestLockscreenMsg] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'warn' | 'info'; text: string } | null>(null);
+  const [testCountdown, setTestCountdown] = useState<number | null>(null);
   const [activeGuideTab, setActiveGuideTab] = useState<'general' | 'android' | 'ios'>('general');
   const [selectedTone, setSelectedTone] = useState<AlertToneId>(() =>
     soundEngine.getSelectedAlertTone()
   );
   const [previewingToneId, setPreviewingToneId] = useState<AlertToneId | null>(null);
+  const [localCaps, setLocalCaps] = useState<LocalNotificationCapabilities>(() =>
+    getLocalNotificationCapabilities()
+  );
+  const [isSyncingLocal, setIsSyncingLocal] = useState(false);
+  const [localMsg, setLocalMsg] = useState<{ type: 'success' | 'warn' | 'info'; text: string } | null>(null);
+  const testTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lockMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -70,15 +87,35 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
       setDailyAlarms(browserNotification.getDailyAlarms());
       setIsWakeLockActive(screenWakeLock.isActive());
       setSelectedTone(soundEngine.getSelectedAlertTone());
+      setActionFeedback(null);
+      setLocalMsg(null);
+      setLocalCaps(getLocalNotificationCapabilities());
     }
+    const onPermChange = (e: any) => {
+      setPermission(e.detail || browserNotification.getPermission());
+    };
+    window.addEventListener('taleb-permission-changed', onPermChange);
+    return () => {
+      window.removeEventListener('taleb-permission-changed', onPermChange);
+    };
   }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (testTimerRef.current) clearInterval(testTimerRef.current);
+      if (lockMsgTimerRef.current) clearTimeout(lockMsgTimerRef.current);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    };
+  }, []);
 
   const handleSelectTone = (toneId: AlertToneId) => {
     setSelectedTone(toneId);
     soundEngine.setSelectedAlertTone(toneId);
     setPreviewingToneId(toneId);
     soundEngine.playAlertTone(toneId);
-    setTimeout(() => {
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = setTimeout(() => {
       setPreviewingToneId(null);
     }, 2000);
   };
@@ -87,21 +124,65 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     e.stopPropagation();
     setPreviewingToneId(toneId);
     soundEngine.playAlertTone(toneId);
-    setTimeout(() => {
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = setTimeout(() => {
       setPreviewingToneId(null);
     }, 2000);
   };
 
   if (!isOpen) return null;
 
+  const showFeedback = (type: 'success' | 'warn' | 'info', text: string) => {
+    setActionFeedback({ type, text });
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => {
+      setActionFeedback((cur) => (cur?.text === text ? null : cur));
+    }, 7000);
+  };
+
   const handleRequestPermission = async () => {
-    soundEngine.playSuccessPing();
+    soundEngine.playSoftClick();
+    if (!browserNotification.isSupported()) {
+      setPermission('unsupported');
+      showFeedback(
+        'warn',
+        'المتصفح الحالي أو نافذة المعاينة لا تدعم إشعارات النظام مباشرة؛ ثبّت التطبيق كتطبيق ويب (PWA) أو APK وستعمل إشعارات النظام فوراً. التنبيهات والصوت داخل التطبيق تعمل الآن!'
+      );
+      if (onTriggerTestOpen) onTriggerTestOpen();
+      return;
+    }
+
+    showFeedback('info', 'جارٍ طلب إذن الإشعارات من المتصفح...');
     const res = await browserNotification.requestPermission();
     setPermission(res);
     if (res === 'granted') {
-      browserNotification.sendNativeNotification('تم تفعيل إشعارات طالب متفوق بنجاح! 🎉', {
-        body: 'ستصلك الآن التنبيهات ورسائل رفيقك الدراسي عند فتح التطبيق وقفل الشاشة.',
-      });
+      const sent = await browserNotification.sendNativeNotification(
+        'تم تفعيل إشعارات طالب متفوق بنجاح! 🎉',
+        {
+          body: 'ستصلك الآن التنبيهات ورسائل رفيقك الدراسي ومواعيد جدولك اليومي.',
+          tag: 'perm-enabled',
+        }
+      );
+      showFeedback(
+        'success',
+        sent
+          ? 'تم تفعيل الإذن وإرسال إشعار تجريبي إلى نظام هاتفك الآن! ✅'
+          : 'تم تفعيل الإذن بنجاح! (التنبيه يظهر داخل التطبيق الآن)'
+      );
+      if (onTriggerTestOpen) onTriggerTestOpen();
+    } else if (res === 'denied') {
+      soundEngine.playNotice();
+      showFeedback(
+        'warn',
+        browserNotification.isInIframe()
+          ? 'المتصفح يمنع طلب الإذن داخل نافذة المعاينة المدمجة. افتح التطبيق في نافذة مستقلة أو بعد تحويله إلى APK لتفعيل إشعارات شاشة القفل.'
+          : 'الإشعارات محظورة حالياً في إعدادات المتصفح أو الهاتف. اضغط على أيقونة القفل بجانب الرابط واختر «السماح بالإشعارات»، ثم أعد التجربة.'
+      );
+    } else {
+      showFeedback(
+        'info',
+        'لم يتم منح الإذن بعد — اضغط «السماح» عندما تظهر نافذة المتصفح، أو افتح التطبيق في متصفح خارجي.'
+      );
     }
   };
 
@@ -109,6 +190,10 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     const updated = browserNotification.savePreferences({ [key]: !prefs[key] });
     setPrefs(updated);
     soundEngine.playCardFlip();
+    showFeedback(
+      'info',
+      updated[key] ? 'تم تفعيل هذا الخيار وحفظه ✅' : 'تم إيقاف هذا الخيار وحفظه.'
+    );
   };
 
   const handleToggleAlarm = (alarmId: string) => {
@@ -118,50 +203,161 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     setDailyAlarms(updated);
     browserNotification.saveDailyAlarms(updated);
     soundEngine.playCardFlip();
+    const target = updated.find((a) => a.id === alarmId);
+    if (target) {
+      showFeedback(
+        target.enabled ? 'success' : 'info',
+        target.enabled
+          ? `تم تفعيل منبه «${target.label}» الساعة ${target.time} 🔔`
+          : `تم إيقاف منبه «${target.label}»`
+      );
+    }
   };
 
   const handleToggleWakeLock = async () => {
     if (isWakeLockActive) {
       await screenWakeLock.releaseLock();
       setIsWakeLockActive(false);
+      showFeedback('info', 'تم إيقاف إبقاء الشاشة مضيئة.');
     } else {
       const ok = await screenWakeLock.requestLock();
       setIsWakeLockActive(ok);
-      if (ok) soundEngine.playZenChime();
+      if (ok) {
+        soundEngine.playZenChime();
+        showFeedback('success', 'الشاشة ستبقى مضيئة أثناء المذاكرة ✅');
+      } else {
+        showFeedback('warn', 'هذا المتصفح لا يسمح بمنع إطفاء الشاشة حالياً.');
+      }
     }
   };
 
   const handleTestLockscreen = async () => {
-    if (permission !== 'granted') {
-      const p = await browserNotification.requestPermission();
-      setPermission(p);
-      if (p !== 'granted') return;
+    soundEngine.playSoftClick();
+    if (testTimerRef.current) {
+      clearInterval(testTimerRef.current);
+      testTimerRef.current = null;
+    }
+    if (lockMsgTimerRef.current) {
+      clearTimeout(lockMsgTimerRef.current);
+      lockMsgTimerRef.current = null;
     }
 
-    setTestLockscreenMsg('⏳ بدأ العد! أقفل شاشة هاتفك 📴 الآن لتشاهد الإشعار يظهر بعد ثانيتين!');
-    soundEngine.playSuccessPing();
-    browserNotification.scheduleExitNotification(studentName, currentStream);
+    let currentPerm = permission;
+    if (currentPerm === 'default' && browserNotification.isSupported()) {
+      setTestLockscreenMsg('⏳ جارٍ طلب إذن الإشعارات أولاً...');
+      currentPerm = await browserNotification.requestPermission();
+      setPermission(currentPerm);
+    }
 
-    setTimeout(() => {
-      setTestLockscreenMsg(null);
-    }, 8000);
+    let remaining = 3;
+    setTestCountdown(remaining);
+    setTestLockscreenMsg('⏳ سيصل التنبيه التجريبي خلال 3 ثوانٍ — يمكنك قفل الشاشة الآن!');
+    testTimerRef.current = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        if (testTimerRef.current) {
+          clearInterval(testTimerRef.current);
+          testTimerRef.current = null;
+        }
+        setTestCountdown(null);
+        return;
+      }
+      setTestCountdown(remaining);
+      setTestLockscreenMsg(`⏳ سيصل التنبيه التجريبي خلال ${remaining} ث...`);
+    }, 1000);
+
+    void browserNotification.scheduleTestExitNotification(studentName, currentStream, 3000, () => {
+      if (testTimerRef.current) {
+        clearInterval(testTimerRef.current);
+        testTimerRef.current = null;
+      }
+      setTestCountdown(null);
+      setTestLockscreenMsg(
+        currentPerm === 'granted'
+          ? '✅ تم إرسال إشعار قفل الشاشة الآن إلى نظام جهازك وصوت التنبيه يعمل!'
+          : '✅ تم إطلاق التنبيه الصوتي وداخلياً! (لظهوره على شاشة القفل، فعّل الإذن أو افتح التطبيق المثبت / APK)'
+      );
+      if (onTriggerTestOpen) onTriggerTestOpen();
+      else if (browserNotification.isSoundEnabled()) soundEngine.playAlertTone();
+      lockMsgTimerRef.current = setTimeout(() => setTestLockscreenMsg(null), 6000);
+    });
   };
 
   const handleTestOpenNow = async () => {
-    if (permission !== 'granted') {
-      const p = await browserNotification.requestPermission();
-      setPermission(p);
-      if (p !== 'granted') return;
+    let currentPerm = permission;
+    if (currentPerm === 'default' && browserNotification.isSupported()) {
+      showFeedback('info', 'جارٍ طلب إذن الإشعارات...');
+      currentPerm = await browserNotification.requestPermission();
+      setPermission(currentPerm);
     }
-    soundEngine.playZenChime();
-    const notif = browserNotification.checkAndTriggerLaunchNotification(studentName, currentStream);
-    if (!notif) {
-      browserNotification.sendNativeNotification(`مرحباً بك يا ${studentName}! 🎓🇩🇿`, {
-        body: `منصة طالب متفوق جاهزة لمساعدتك في شعبة ${currentStream}. استمرارك اليوم هو سر التفوق بمعدل 16+!`,
-        actionTab: 'ai_assistant',
-      });
+
+    let sentNative = false;
+    if (currentPerm === 'granted') {
+      const notif = browserNotification.checkAndTriggerLaunchNotification(studentName, currentStream, true);
+      sentNative = Boolean(notif);
     }
-    if (onTriggerTestOpen) onTriggerTestOpen();
+
+    if (onTriggerTestOpen) {
+      // Pass single in-app toast + tone via parent without firing a duplicate native notification
+      onTriggerTestOpen();
+    } else if (browserNotification.isSoundEnabled()) {
+      soundEngine.playAlertTone();
+    }
+
+    showFeedback(
+      sentNative ? 'success' : 'info',
+      sentNative
+        ? 'تم إرسال إشعار فتح التطبيق الآن إلى جهازك وداخل التطبيق مع الصوت! 🔔'
+        : 'تم إطلاق التنبيه داخل التطبيق مع الصوت! لظهوره أيضاً في شريط إشعارات النظام، اسمح بالإشعارات أو ثبّت التطبيق.'
+    );
+  };
+
+  const handleSyncLocalAlarms = async () => {
+    if (isSyncingLocal) return;
+    soundEngine.playSoftClick();
+    setIsSyncingLocal(true);
+    try {
+      let currentPerm = permission;
+      if (currentPerm === 'default' && browserNotification.isSupported()) {
+        currentPerm = await browserNotification.requestPermission();
+        setPermission(currentPerm);
+      }
+
+      const reg = await browserNotification.initServiceWorker();
+      const periodicOk = await registerPeriodicAlarmSync(reg);
+      browserNotification.savePreferences({ dailyReminders: true });
+      setPrefs(browserNotification.getPreferences());
+      browserNotification.syncDailyAlarms();
+      setLocalCaps(getLocalNotificationCapabilities());
+
+      const enabledCount = dailyAlarms.filter((a) => a.enabled).length;
+      if (currentPerm === 'granted') {
+        soundEngine.playSuccessPing();
+        setLocalMsg({
+          type: 'success',
+          text: periodicOk
+            ? `تم حفظ وجدولة (${enabledCount}) منبهات محلية وتفعيل المزامنة الدورية في الخلفية! ✅`
+            : `تم حفظ وجدولة (${enabledCount}) منبهات محلية داخل التطبيق وخدمة الخلفية ✅`,
+        });
+      } else {
+        setLocalMsg({
+          type: 'warn',
+          text: 'تم حفظ المنبهات محلياً. اسمح بإذن الإشعارات أو أضفها لتقويم الهاتف (.ics) لضمان الرنين عند قفل الشاشة.',
+        });
+      }
+    } finally {
+      setIsSyncingLocal(false);
+    }
+  };
+
+  const handleExportCalendarAlarms = () => {
+    soundEngine.playSoftClick();
+    const res = downloadStudyAlarmsICS(dailyAlarms);
+    setLocalMsg({
+      type: res.ok ? 'success' : 'warn',
+      text: res.message,
+    });
+    if (res.ok) soundEngine.playSuccessPing();
   };
 
   return (
@@ -256,6 +452,82 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
             )}
           </div>
 
+          {actionFeedback && (
+            <div
+              className={`p-3 rounded-2xl border text-xs font-bold leading-relaxed flex items-start gap-2 ${
+                actionFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+                  : actionFeedback.type === 'warn'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                  : 'bg-teal-50 dark:bg-teal-950/40 border-teal-300 dark:border-teal-700 text-teal-900 dark:text-teal-200'
+              }`}
+            >
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{actionFeedback.text}</span>
+            </div>
+          )}
+
+          {/* Zero-Key PWA / Android Local Notifications Panel */}
+          <div className="p-4 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/80 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-black text-xs text-indigo-950 dark:text-indigo-100">
+                    إشعارات محلية جاهزة لـ PWA وتطبيق أندرويد (بدون مفاتيح أو خادم)
+                  </h3>
+                  <p className="text-[11px] text-indigo-800/90 dark:text-indigo-200/85 mt-0.5 leading-relaxed">
+                    الوضع الحالي: <strong>{localCaps.modeLabel}</strong>
+                  </p>
+                </div>
+              </div>
+              <span className="self-start sm:self-center text-[10px] px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 font-black whitespace-nowrap">
+                جاهز بدون إعداد ✅
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isSyncingLocal}
+                onClick={handleSyncLocalAlarms}
+                className="py-2.5 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow-sm cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+              >
+                <BellRing className="w-4 h-4" />
+                <span>{isSyncingLocal ? 'جارٍ الجدولة...' : 'تفعيل ومزامنة المنبهات المحلية'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportCalendarAlarms}
+                className="py-2.5 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-sm cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <Clock className="w-4 h-4" />
+                <span>إضافة لمنبه وتقويم الهاتف (.ics)</span>
+              </button>
+            </div>
+
+            {localMsg && (
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] font-bold leading-relaxed ${
+                  localMsg.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+                    : localMsg.type === 'warn'
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                    : 'bg-white/80 dark:bg-stone-900 border-indigo-200 dark:border-indigo-700 text-indigo-900 dark:text-indigo-200'
+                }`}
+              >
+                {localMsg.text}
+              </div>
+            )}
+
+            <p className="text-[10px] text-indigo-900/80 dark:text-indigo-200/80 leading-relaxed">
+              لضمان الرنين حتى لو كان الهاتف مغلقاً أو مقفلاً أو دون إنترنت، استخدم زر <strong>«إضافة لمنبه وتقويم الهاتف (.ics)»</strong>. وعند تغليف التطبيق كـ APK (مثل Capacitor/Android)، ترتبط المنبهات تلقائياً بنظام الإشعارات الأصلي في الجهاز.
+            </p>
+          </div>
+
           {/* Quick Real Test Buttons */}
           <div className="space-y-2">
             <h3 className="font-extrabold text-xs text-slate-800 dark:text-white flex items-center gap-1.5">
@@ -280,7 +552,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
                   </div>
                 </div>
                 <span className="text-[10px] px-2 py-1 rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-300 font-black">
-                  اختبار ⏱️
+                  {testCountdown !== null ? `${testCountdown}ث...` : 'اختبار ⏱️'}
                 </span>
               </button>
 

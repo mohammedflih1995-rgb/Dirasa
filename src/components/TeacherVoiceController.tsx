@@ -53,7 +53,6 @@ export const TeacherVoiceController: React.FC<TeacherVoiceControllerProps> = ({
     } else {
       algerianTeacherVoice.speak(targetPersona.samplePhrase, {
         personaId: targetPersona.id,
-        instant: voiceState.engineMode === 'instant',
       });
     }
   };
@@ -63,7 +62,6 @@ export const TeacherVoiceController: React.FC<TeacherVoiceControllerProps> = ({
     algerianTeacherVoice.setPersona(persona.id);
     algerianTeacherVoice.speak(persona.samplePhrase, {
       personaId: persona.id,
-      instant: voiceState.engineMode === 'instant',
     });
   };
 
@@ -102,9 +100,9 @@ export const TeacherVoiceController: React.FC<TeacherVoiceControllerProps> = ({
             </div>
             <p className="text-xs text-stone-400 break-words whitespace-normal mt-1 font-medium">
               {voiceState.isLoading
-                ? '⏳ جاري تجهيز وتوليد الصوت بالذكاء الاصطناعي...'
+                ? '⏳ جاري تجهيز صوت المعلم...'
                 : voiceState.isSpeaking
-                ? voiceState.progressText || 'يتحدث الآن بصوت المعلم...'
+                ? '🎙️ يتحدث الآن بصوت المعلم...'
                 : activePersona.description}
             </p>
           </div>
@@ -150,44 +148,6 @@ export const TeacherVoiceController: React.FC<TeacherVoiceControllerProps> = ({
             )}
           </button>
 
-          {/* Voice Engine Mode Switcher: Instant (<30ms) vs AI HD */}
-          <div className="flex items-center gap-1 p-1 bg-stone-900/90 border border-emerald-500/30 rounded-xl">
-            <button
-              type="button"
-              onClick={() => {
-                algerianTeacherVoice.unlockAudio();
-                algerianTeacherVoice.setEngineMode('instant');
-                algerianTeacherVoice.speak('تم تفعيل النطق الفوري فائق السرعة! أنا أستاذك الجزائري جاهز لمساعدتك.', { instant: true });
-              }}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
-                voiceState.engineMode === 'instant'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-stone-400 hover:text-stone-200'
-              }`}
-              title="نطق فوري فائق السرعة يبدأ في أجزاء من الثانية دون أي انتظار للشبكة"
-            >
-              <Zap className="w-3.5 h-3.5 text-amber-300" />
-              <span>نطق فوري (&lt;<bdi>30ms</bdi>) ⚡</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                algerianTeacherVoice.unlockAudio();
-                algerianTeacherVoice.setEngineMode('ai');
-                algerianTeacherVoice.speak('تم تفعيل صوت الأستاذ بالذكاء الاصطناعي عالي النقاء! استمع واستوعب الفكرة.');
-              }}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
-                voiceState.engineMode === 'ai'
-                  ? 'bg-teal-600 text-white shadow-xs'
-                  : 'text-stone-400 hover:text-stone-200'
-              }`}
-              title="توليد صوت المعلم الجزائري بالذكاء الاصطناعي عالي النقاء"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-teal-300" />
-              <span>ذكاء اصطناعي (<bdi>Gemini</bdi>) 🤖</span>
-            </button>
-          </div>
-
           {/* Toggle Voice List Button (Inline Accordion - Never obscured by header) */}
           <button
             type="button"
@@ -230,7 +190,7 @@ export const TeacherVoiceController: React.FC<TeacherVoiceControllerProps> = ({
       </div>
 
       {/* Quick Voice Selector Chips (Always visible right on the card!) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-emerald-500/20">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 mt-4 pt-3 border-t border-emerald-500/20">
         {TEACHER_VOICE_PERSONAS.map((persona) => {
           const isSelected = persona.id === activePersona.id;
           return (

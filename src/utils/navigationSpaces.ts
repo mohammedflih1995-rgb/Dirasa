@@ -26,7 +26,7 @@ export const NAV_SPACES: NavSpaceDef[] = [
     label: 'الدراسة',
     defaultTab: 'files',
     tabs: [
-      { id: 'files', label: 'الملخصات والأسئلة' },
+      { id: 'files', label: 'الدروس والملخصات' },
       { id: 'teachers', label: 'دليل الأساتذة' },
     ],
   },

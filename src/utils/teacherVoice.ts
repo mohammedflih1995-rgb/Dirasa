@@ -616,10 +616,11 @@ class AlgerianTeacherVoiceService {
   private isLoadingState = false;
   private currentSourceState: 'ai' | 'browser' | null = null;
   private selectedPersonaId = 'voice-algerian-teacher';
-  private engineMode: VoiceEngineMode = 'instant'; // Default is ultra-fast instant speech (<30ms)
+  private engineMode: VoiceEngineMode = 'ai'; // Default to crisp Gemini AI teacher voice with automatic device fallback
   private playbackRate = 1.0;
   private listeners: Array<(state: VoicePlaybackState) => void> = [];
-  private audioMemoryCache = new Map<string, string>(); // textKey -> base64
+  private audioMemoryCache = new Map<string, { audioBase64: string; mimeType: string }>(); // textKey -> audio payload
+  private readonly MAX_AUDIO_CACHE_ENTRIES = 30;
   private activeSpeakRequestId = 0;
   private aiTtsCooldownUntil = 0;
 
@@ -665,12 +666,8 @@ class AlgerianTeacherVoiceService {
         if (saved && TEACHER_VOICE_PERSONAS.some((p) => p.id === saved)) {
           this.selectedPersonaId = saved;
         }
-        const savedEngine = localStorage.getItem('taleb_voice_engine') as VoiceEngineMode;
-        if (savedEngine === 'instant' || savedEngine === 'ai') {
-          this.engineMode = savedEngine;
-        } else {
-          this.engineMode = 'instant';
-        }
+        this.engineMode = 'ai';
+        localStorage.removeItem('taleb_voice_engine');
       } catch {}
     }
   }
@@ -745,29 +742,45 @@ class AlgerianTeacherVoiceService {
    * Pre-fetches and caches audio in the background before the user asks for it.
    * Completely eliminates buffering delay and starts audio instantly when requested!
    */
+  private setCachedAudio(key: string, entry: { audioBase64: string; mimeType: string }) {
+    if (!key || !entry?.audioBase64) return;
+    if (this.audioMemoryCache.has(key)) {
+      this.audioMemoryCache.delete(key);
+    } else if (this.audioMemoryCache.size >= this.MAX_AUDIO_CACHE_ENTRIES) {
+      const oldestKey = this.audioMemoryCache.keys().next().value;
+      if (oldestKey) this.audioMemoryCache.delete(oldestKey);
+    }
+    this.audioMemoryCache.set(key, entry);
+  }
+
   public async preload(rawText: string, personaId?: string): Promise<void> {
-    if (!rawText || typeof window === 'undefined') return;
+    if (!rawText || typeof window === 'undefined' || Date.now() < this.aiTtsCooldownUntil) return;
     try {
       const clean = this.cleanTextForSpeech(rawText);
       if (!clean) return;
+      const firstChunk = this.splitTextForAiTts(clean, 420)[0];
+      if (!firstChunk) return;
       const persona = personaId
         ? TEACHER_VOICE_PERSONAS.find((p) => p.id === personaId) || this.getPersona()
         : this.getPersona();
-      const cacheKey = `${persona.backendVoice}:${clean.slice(0, 400)}`;
+      const cacheKey = `${persona.backendVoice}:${firstChunk.slice(0, 400)}`;
       if (this.audioMemoryCache.has(cacheKey)) return;
 
       const res = await authFetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: clean.slice(0, 1500),
+          text: firstChunk,
           voice: persona.backendVoice,
         }),
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.audioBase64) {
-          this.audioMemoryCache.set(cacheKey, data.audioBase64);
+        if (data?.audioBase64 && typeof data.audioBase64 === 'string') {
+          this.setCachedAudio(cacheKey, {
+            audioBase64: data.audioBase64,
+            mimeType: data.mimeType || 'audio/wav',
+          });
         }
       }
     } catch {
@@ -885,20 +898,36 @@ class AlgerianTeacherVoiceService {
       .replace(/\*([^*]+)\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1')
       .replace(/_([^_]+)_/g, '$1')
+      // Convert LaTeX expressions smoothly before stripping symbols
+      .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 على $2')
+      .replace(/\\sqrt\{([^{}]+)\}/g, 'جذر $1')
+      .replace(/\\infty/g, 'ما لا نهاية')
+      .replace(/\\pi/g, 'بي')
+      .replace(/\\times|\\cdot/g, ' في ')
+      .replace(/\\pm/g, ' زائد أو ناقص ')
+      .replace(/\\leq?/g, ' أصغر أو يساوي ')
+      .replace(/\\geq?/g, ' أكبر أو يساوي ')
+      .replace(/\\neq/g, ' لا يساوي ')
+      .replace(/\\rightarrow|\\to/g, ' يؤول إلى ')
+      .replace(/\$\$?/g, ' ')
+      // Strip emojis so Android/desktop TTS never spells out awkward emoji names
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
       // Historical date ranges like 1945-1989 or 1954 - 1962 -> 1954 إلى 1962
       .replace(/\b(\d{4})\s*[-–—]\s*(\d{4})\b/g, '$1 إلى $2')
       .replace(/\b(\d{1,2})\s*[-–—]\s*(\d{1,2})\b/g, '$1 إلى $2')
-      // Convert common symbols to spoken words
+      // Convert common math symbols safely without breaking French/English words
       .replace(/=/g, ' يساوي ')
       .replace(/\+/g, ' زائد ')
       .replace(/\*/g, ' في ')
-      .replace(/\//g, ' على ')
+      .replace(/(\d+)\s*\/\s*(\d+)/g, '$1 على $2')
+      .replace(/\//g, ' أو ')
       .replace(/%/g, ' بالمئة ')
       .replace(/→|->/g, ' ينتج عنه ')
-      .replace(/lim/gi, ' نهاية ')
-      .replace(/f\(x\)/gi, ' إف لإكس ')
-      .replace(/g\(x\)/gi, ' جي لإكس ')
-      .replace(/x/gi, ' إكس ')
+      .replace(/\blim\b/gi, ' نهاية ')
+      .replace(/\bf\s*\(\s*x\s*\)/gi, ' إف لإكس ')
+      .replace(/\bg\s*\(\s*x\s*\)/gi, ' جي لإكس ')
+      .replace(/(\d)\s*[xX]\b/g, '$1 إكس')
+      .replace(/(^|[\s=+\-*^(),])([xX])(?=([\s=+\-*^(),]|$))/g, '$1 إكس ')
       // Isolated dash between Arabic words -> pause comma, not minus
       .replace(/([\u0600-\u06FF\w])\s*[-–—]\s*([\u0600-\u06FF\w])/g, '$1 ، $2')
       .replace(/\s+-\s+/g, ' ، ')
@@ -906,7 +935,6 @@ class AlgerianTeacherVoiceService {
       .replace(/([()[\]{}«»"“”])/g, ' ')
       .replace(/([،؛:!?])([^\s])/g, '$1 $2')
       .replace(/([^\s])([،؛:!?])/g, '$1 $2')
-      .replace(/\//g, ' أو ')
       .replace(/\\/g, ' ')
       // Clean duplicate spaces
       .replace(/\s+/g, ' ')
@@ -953,12 +981,18 @@ class AlgerianTeacherVoiceService {
       ? TEACHER_VOICE_PERSONAS.find((p) => p.id === options.personaId) || this.getPersona()
       : this.getPersona();
 
-    const cacheKey = `${persona.backendVoice}:${clean.slice(0, 400)}`;
+    const firstChunkKey = `${persona.backendVoice}:${(this.splitTextForAiTts(clean, 420)[0] || clean).slice(0, 400)}`;
+    const cachedAudio = this.audioMemoryCache.get(firstChunkKey);
 
-    // 1. Instant Cache (<1ms on repeat)
-    if (this.audioMemoryCache.has(cacheKey) && !options?.forceBrowser) {
-      const b64 = this.audioMemoryCache.get(cacheKey)!;
-      const res = await this.playBase64AudioSegment(b64, 'audio/wav', {
+    // 1. Instant Cache (<1ms on repeat for single-chunk messages)
+    if (
+      clean.length <= 420 &&
+      cachedAudio &&
+      typeof cachedAudio === 'object' &&
+      cachedAudio.audioBase64 &&
+      !options?.forceBrowser
+    ) {
+      const res = await this.playBase64AudioSegment(cachedAudio.audioBase64, cachedAudio.mimeType, {
         reqId,
         isFirstChunk: true,
         isLastChunk: true,
@@ -982,7 +1016,11 @@ class AlgerianTeacherVoiceService {
 
     const aiTtsAvailable =
       (typeof navigator === 'undefined' || navigator.onLine) && Date.now() >= this.aiTtsCooldownUntil;
-    const wantsAI = (options?.forceAI || this.engineMode === 'ai') && aiTtsAvailable;
+    const wantsAI =
+      !options?.forceBrowser &&
+      !options?.instant &&
+      (options?.forceAI || this.engineMode === 'ai') &&
+      aiTtsAvailable;
 
     // On mobile WebViews / embedded iframes, async autoSpeak after fetch() loses SpeechSynthesis gesture window,
     // whereas pre-unlocked AudioContext + AI TTS WAV plays reliably.
@@ -1059,14 +1097,14 @@ class AlgerianTeacherVoiceService {
     chunkText: string,
     persona: TeacherVoicePersona
   ): Promise<{ audioBase64?: string; mimeType?: string; quotaExceeded?: boolean; fallbackToWebSpeech?: boolean } | null> {
-    const chunkCacheKey = `${persona.backendVoice}:${chunkText.slice(0, 400)}`;
+    const chunkCacheKey = `v2:${persona.backendVoice}:${chunkText.slice(0, 400)}`;
     const cached = this.audioMemoryCache.get(chunkCacheKey);
     if (cached) {
-      return { audioBase64: cached, mimeType: 'audio/wav' };
+      return { audioBase64: cached.audioBase64, mimeType: cached.mimeType };
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
     try {
       const res = await authFetch('/api/ai/tts', {
         method: 'POST',
@@ -1080,8 +1118,11 @@ class AlgerianTeacherVoiceService {
       clearTimeout(timeoutId);
       if (!res.ok) return null;
       const data = await res.json();
-      if (data?.audioBase64) {
-        this.audioMemoryCache.set(chunkCacheKey, data.audioBase64);
+      if (data?.audioBase64 && typeof data.audioBase64 === 'string') {
+        this.setCachedAudio(chunkCacheKey, {
+          audioBase64: data.audioBase64,
+          mimeType: data.mimeType || 'audio/wav',
+        });
       }
       return data;
     } catch {
@@ -1166,9 +1207,9 @@ class AlgerianTeacherVoiceService {
 
       if (!data?.audioBase64) {
         if (data?.quotaExceeded) {
-          this.aiTtsCooldownUntil = Date.now() + 45 * 1000;
+          this.aiTtsCooldownUntil = Date.now() + 30 * 1000;
         } else {
-          this.aiTtsCooldownUntil = Date.now() + 10 * 1000;
+          this.aiTtsCooldownUntil = Date.now() + 5 * 1000;
         }
 
         if (!didStartPlayback) {
@@ -1932,33 +1973,55 @@ export async function recordAndTranscribeWithAI(
   const chunks: Blob[] = [];
 
   return new Promise((resolve, reject) => {
+    const stopTracks = () => {
+      try {
+        stream.getTracks().forEach((track) => track.stop());
+      } catch {}
+    };
+
     mediaRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
 
+    mediaRecorder.onerror = () => {
+      stopTracks();
+      reject(new Error('حدث خطأ أثناء تسجيل الصوت.'));
+    };
+
     mediaRecorder.onstop = async () => {
-      stream.getTracks().forEach((track) => track.stop());
+      stopTracks();
+      if (chunks.length === 0) {
+        reject(new Error('لم يتم التقاط أي صوت. تأكد من الميكروفون وحاول مجدداً.'));
+        return;
+      }
       onStatus?.('جاري تحويل الصوت إلى نص بالذكاء الاصطناعي...');
 
       try {
-        const blob = new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+        const mime = mediaRecorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunks, { type: mime });
         const reader = new FileReader();
+        reader.onerror = () => reject(new Error('تعذر قراءة التسجيل الصوتي.'));
         reader.onloadend = async () => {
           try {
-            const base64Data = (reader.result as string).split(',')[1];
+            const rawResult = String(reader.result || '');
+            const base64Data = rawResult.includes(',') ? rawResult.split(',')[1] : rawResult;
+            if (!base64Data) {
+              reject(new Error('التسجيل الصوتي فارغ.'));
+              return;
+            }
             const res = await authFetch('/api/ai/transcribe', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 audioBase64: base64Data,
-                mimeType: mediaRecorder.mimeType || 'audio/webm',
+                mimeType: mime,
               }),
             });
             if (res.status === 401) {
               reject(new Error(AUTH_ERROR_MESSAGE));
               return;
             }
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) {
               reject(new Error(data?.error || 'فشل تحويل الصوت إلى نص.'));
               return;
@@ -1974,12 +2037,17 @@ export async function recordAndTranscribeWithAI(
       }
     };
 
-    mediaRecorder.start();
-    onStatus?.('تكلم الآن... جاري التسجيل...');
-    setTimeout(() => {
-      if (mediaRecorder.state === 'recording') {
-        mediaRecorder.stop();
-      }
-    }, durationMs);
+    try {
+      mediaRecorder.start();
+      onStatus?.('تكلم الآن... جاري التسجيل...');
+      setTimeout(() => {
+        if (mediaRecorder.state === 'recording') {
+          mediaRecorder.stop();
+        }
+      }, durationMs);
+    } catch (err: any) {
+      stopTracks();
+      reject(err);
+    }
   });
 }

@@ -47,6 +47,7 @@ interface NotificationsHubProps {
   onClearAll?: () => void;
   onNavigateToTab?: (tab: string) => void;
   onTriggerTestNotification?: () => void;
+  onOpenNotifSettings?: () => void;
 }
 
 export type NotifCategory = 'unread' | 'all' | 'messages' | 'official' | 'study';
@@ -85,6 +86,7 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
   onClearAll,
   onNavigateToTab,
   onTriggerTestNotification,
+  onOpenNotifSettings,
 }) => {
   const [activeCategory, setActiveCategory] = useState<NotifCategory>('all');
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -119,14 +121,22 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
   const [browserPermission, setBrowserPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     browserNotification.getPermission()
   );
+  const [permFeedback, setPermFeedback] = useState<string | null>(null);
 
   useEffect(() => {
+    const onPermChange = (e: any) => {
+      setBrowserPermission(e.detail || browserNotification.getPermission());
+    };
+    window.addEventListener('taleb-permission-changed', onPermChange);
     const unsub = algerianTeacherVoice.subscribe((st) => {
       if (!st.isSpeaking) {
         setSpeakingId(null);
       }
     });
-    return () => unsub();
+    return () => {
+      window.removeEventListener('taleb-permission-changed', onPermChange);
+      unsub();
+    };
   }, []);
 
   // Strict Zero-Fake & Chronological Ordering
@@ -155,12 +165,16 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
     setNewsStatusMsg(null);
     setNewsErrorMsg(null);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
     try {
       const res = await authFetch('/api/news/official-ministry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ academicYear }),
+        signal: controller.signal,
       });
+      window.clearTimeout(timeoutId);
 
       if (res.status === 401) {
         throw new Error(AUTH_ERROR_MESSAGE);
@@ -221,8 +235,15 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
         setNewsStatusMsg('لم يتم قبول أي خبر بدون رابط دليل رسمي مباشر.');
       }
     } catch (err: any) {
-      setNewsErrorMsg(err?.message || 'حدث خطأ أثناء التحقق من المصادر الرسمية.');
+      if (err?.name === 'AbortError') {
+        setNewsStatusMsg(
+          'استغرق البحث المباشر عن البلاغات الرسمية وقتاً أطول من المعتاد. يرجى استخدام روابط البوابات الرسمية أدناه أو المحاولة لاحقاً.'
+        );
+      } else {
+        setNewsErrorMsg(err?.message || 'حدث خطأ أثناء التحقق من المصادر الرسمية.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsCheckingNews(false);
     }
   };
@@ -236,7 +257,6 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
 
     setSpeakingId(notif.id);
     algerianTeacherVoice.speak(`${notif.title}. ${notif.message}`, {
-      instant: true,
       onEnd: () => setSpeakingId(null),
     });
   };
@@ -249,13 +269,38 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
   };
 
   const handleRequestPermission = async () => {
+    soundEngine.playSoftClick();
+    if (!browserNotification.isSupported()) {
+      setBrowserPermission('unsupported');
+      setPermFeedback(
+        'هذا المتصفح لا يدعم إشعارات النظام حالياً. بعد تثبيت التطبيق (PWA / APK) ستصلك الإشعارات خارج التطبيق أيضاً.'
+      );
+      if (onTriggerTestNotification) onTriggerTestNotification();
+      return;
+    }
+
+    setPermFeedback('جارٍ طلب إذن الإشعارات من المتصفح...');
     const perm = await browserNotification.requestPermission();
     setBrowserPermission(perm);
     if (perm === 'granted') {
-      soundEngine.playSuccessPing();
-      browserNotification.sendNativeNotification('تم تفعيل الإشعارات بنجاح 🔔', {
-        body: 'ستصلك تنبيهات المراجعة ورسائل زملائك ومواعيد جدولك الدراسي.',
-      });
+      if (onTriggerTestNotification) {
+        onTriggerTestNotification();
+      } else {
+        await browserNotification.sendNativeNotification('تم تفعيل الإشعارات بنجاح 🔔', {
+          body: 'ستصلك تنبيهات المراجعة ورسائل زملائك ومواعيد جدولك الدراسي.',
+          tag: 'perm-enabled',
+        });
+      }
+      setPermFeedback('تم تفعيل الإشعارات وإرسال إشعار تجريبي إلى جهازك الآن! ✅');
+    } else if (perm === 'denied') {
+      soundEngine.playNotice();
+      setPermFeedback(
+        browserNotification.isInIframe()
+          ? 'المتصفح يحظر طلب إذن الإشعارات داخل نافذة المعاينة. افتح التطبيق في نافذة جديدة أو بعد تحويله إلى APK لتعمل إشعارات النظام.'
+          : 'الإشعارات محظورة من إعدادات المتصفح. افتح أيقونة القفل بجانب الرابط واسمح بالإشعارات ثم اضغط مرة أخرى.'
+      );
+    } else {
+      setPermFeedback('لم يتم منح الإذن بعد. اضغط «السماح» عند ظهور نافذة المتصفح.');
     }
   };
 
@@ -331,6 +376,17 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>تجربة نغمة تذكير المذاكرة</span>
+              </button>
+            )}
+
+            {onOpenNotifSettings && (
+              <button
+                type="button"
+                onClick={onOpenNotifSettings}
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 font-bold text-xs transition cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span>إعدادات المنبهات والنغمات</span>
               </button>
             )}
           </div>
@@ -492,6 +548,13 @@ export const NotificationsHub: React.FC<NotificationsHubProps> = ({
             <BellRing className="w-3.5 h-3.5" />
             <span>السماح بالإشعارات</span>
           </button>
+        </div>
+      )}
+
+      {permFeedback && (
+        <div className="p-3.5 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-300 dark:border-teal-700 text-teal-900 dark:text-teal-200 text-xs font-bold leading-relaxed flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{permFeedback}</span>
         </div>
       )}
 

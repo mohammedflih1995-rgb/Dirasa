@@ -94,22 +94,47 @@ export const FocusPomodoro: React.FC = React.memo(() => {
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskSubject, setNewTaskSubject] = useState('عام');
 
-  // Sync Pomodoro count & tasks from Firestore on mount
+  const sessionsCompletedRef = useRef(sessionsCompleted);
+  const tasksRef = useRef(tasks);
+  const modeRef = useRef(mode);
+  const endTimeRef = useRef<number | null>(null);
+  const hasCompletedCurrentRunRef = useRef(false);
+
   useEffect(() => {
+    sessionsCompletedRef.current = sessionsCompleted;
+  }, [sessionsCompleted]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  // Sync Pomodoro count & tasks from Firestore on mount using latest refs
+  useEffect(() => {
+    let isMounted = true;
     loadUserAppData<{ count?: number; tasks?: TaskItem[] }>('pomodoro')
       .then((remote) => {
-        if (!remote) return;
-        if (typeof remote.count === 'number' && remote.count > sessionsCompleted) {
+        if (!isMounted || !remote) return;
+        if (typeof remote.count === 'number' && remote.count > sessionsCompletedRef.current) {
           setSessionsCompleted(remote.count);
+          sessionsCompletedRef.current = remote.count;
           localStorage.setItem('taleb_pomo_count', remote.count.toString());
           setActivityMetric('pomoCompleted', remote.count, 'max');
         }
-        if (Array.isArray(remote.tasks) && remote.tasks.length > 0 && tasks.length <= 3) {
+        const hasLocalSaved = Boolean(localStorage.getItem('taleb_tasks'));
+        if (Array.isArray(remote.tasks) && remote.tasks.length > 0 && !hasLocalSaved) {
           setTasks(remote.tasks);
+          tasksRef.current = remote.tasks;
           localStorage.setItem('taleb_tasks', JSON.stringify(remote.tasks));
         }
       })
       .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   const persistPomodoro = (nextCount: number, nextTasks: TaskItem[]) => {
@@ -124,41 +149,25 @@ export const FocusPomodoro: React.FC = React.memo(() => {
     longBreak: { label: 'استراحة مجزية (15 د)', duration: 15 * 60, icon: Sparkles, desc: 'تحرك واستعد للجولة القادمة' },
   };
 
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Timer Tick Effect
-  useEffect(() => {
-    if (isRunning) {
-      timerRef.current = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            handleTimerComplete();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    } else if (timerRef.current) {
-      clearInterval(timerRef.current);
-    }
-
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [isRunning, mode]);
-
-  // Handle Timer Finish
+  // Handle Timer Finish (reads latest refs so no stale closures occur)
   const handleTimerComplete = () => {
+    if (hasCompletedCurrentRunRef.current) return;
+    hasCompletedCurrentRunRef.current = true;
+    endTimeRef.current = null;
     setIsRunning(false);
     soundEngine.playAlertTone();
 
-    const isFocusSession = mode === 'pomodoro25' || mode === 'deep50';
+    const currentMode = modeRef.current;
+    const isFocusSession = currentMode === 'pomodoro25' || currentMode === 'deep50';
 
     if (isFocusSession) {
-      const updatedCount = sessionsCompleted + 1;
+      const updatedCount = sessionsCompletedRef.current + 1;
+      sessionsCompletedRef.current = updatedCount;
       setSessionsCompleted(updatedCount);
       localStorage.setItem('taleb_pomo_count', updatedCount.toString());
-      persistPomodoro(updatedCount, tasks);
+      persistPomodoro(updatedCount, tasksRef.current);
 
       // Trigger Celebration Confetti
       confetti({
@@ -167,7 +176,7 @@ export const FocusPomodoro: React.FC = React.memo(() => {
         origin: { y: 0.6 },
       });
 
-      // Send Native Notification (appears even if screen is locked / phone is sleeping)
+      // Send Native Notification
       browserNotification.sendNativeNotification('انتهت جلسة التركيز بنجاح! 🎯🎉', {
         body: 'أحسنت يا بطل البكالوريا! خذ استراحة قصيرة واشرب ماء لتجديد نشاطك.',
         actionTab: 'pomodoro',
@@ -175,6 +184,7 @@ export const FocusPomodoro: React.FC = React.memo(() => {
 
       // Switch to short break
       setMode('shortBreak');
+      modeRef.current = 'shortBreak';
       setTimeLeft(5 * 60);
     } else {
       // Break finished, back to 25m
@@ -183,37 +193,99 @@ export const FocusPomodoro: React.FC = React.memo(() => {
         actionTab: 'pomodoro',
       });
       setMode('pomodoro25');
+      modeRef.current = 'pomodoro25';
       setTimeLeft(25 * 60);
     }
   };
 
+  // Wall-clock Timer Tick Effect (accurate even when tab is backgrounded or phone locks)
+  useEffect(() => {
+    if (!isRunning) {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      return;
+    }
+
+    hasCompletedCurrentRunRef.current = false;
+    if (!endTimeRef.current) {
+      endTimeRef.current = Date.now() + timeLeft * 1000;
+    }
+
+    const tick = () => {
+      if (!endTimeRef.current) return;
+      const remainingMs = endTimeRef.current - Date.now();
+      if (remainingMs <= 0) {
+        setTimeLeft(0);
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        handleTimerComplete();
+      } else {
+        setTimeLeft(Math.ceil(remainingMs / 1000));
+      }
+    };
+
+    tick();
+    timerRef.current = setInterval(tick, 500);
+
+    const onVisibility = () => {
+      if (!document.hidden) tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isRunning]);
+
   const handleSwitchMode = (newMode: TimerMode) => {
+    endTimeRef.current = null;
+    hasCompletedCurrentRunRef.current = false;
     setIsRunning(false);
     browserNotification.cancelBackgroundAlarm('pomodoro-finish');
     setMode(newMode);
+    modeRef.current = newMode;
     setTimeLeft(modeDurations[newMode].duration);
   };
 
   const handleTogglePlay = () => {
     if (!isRunning) {
       soundEngine.playSuccessPing();
+      const targetRemainingMs = Math.max(1000, timeLeft * 1000);
+      endTimeRef.current = Date.now() + targetRemainingMs;
+      hasCompletedCurrentRunRef.current = false;
       const isBreak = mode.includes('Break');
       browserNotification.scheduleBackgroundAlarm(
         'pomodoro-finish',
-        timeLeft * 1000,
+        targetRemainingMs,
         isBreak ? 'انتهت الاستراحة! حان وقت التركيز 🚀' : 'انتهت جلسة التركيز بنجاح! 🎯🎉',
         isBreak
           ? 'استعد لجلسة بومودورو جديدة لتحقيق أعلى معدل في البكالوريا.'
           : 'أحسنت يا بطل! خذ استراحة قصيرة واشرب ماء لتجديد نشاطك.',
         'pomodoro'
       );
+      setIsRunning(true);
     } else {
+      if (endTimeRef.current) {
+        const remainingSecs = Math.max(1, Math.ceil((endTimeRef.current - Date.now()) / 1000));
+        setTimeLeft(remainingSecs);
+      }
+      endTimeRef.current = null;
       browserNotification.cancelBackgroundAlarm('pomodoro-finish');
+      setIsRunning(false);
     }
-    setIsRunning(!isRunning);
   };
 
   const handleReset = () => {
+    endTimeRef.current = null;
+    hasCompletedCurrentRunRef.current = false;
     setIsRunning(false);
     browserNotification.cancelBackgroundAlarm('pomodoro-finish');
     setTimeLeft(modeDurations[mode].duration);

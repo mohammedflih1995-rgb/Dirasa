@@ -35,7 +35,6 @@ import {
   Loader2,
   LogOut,
   Ban,
-  Flag,
 } from 'lucide-react';
 import { StreamType, AcademicYearType, UserAccount, RealFriend, RealFriendRequest, RealStudyGroup, TechEngineeringBranch } from '../types';
 import { soundEngine } from '../utils/audio';
@@ -58,15 +57,11 @@ import {
   leaveStudyGroupInDb,
   subscribeToBlockedUsers,
   unblockUser,
-  subscribeToMyReports,
   deleteMyAccountData,
-  isCurrentUserAdmin,
   BlockedUserRecord,
-  SafetyReportRecord,
   FirestoreStudentProfile,
 } from '../services/firestoreService';
 import { setActivityMetric } from '../utils/activityTracker';
-import { AdminModerationPanel } from './AdminModerationPanel';
 
 export type { RealStudyGroup };
 
@@ -81,7 +76,7 @@ interface StudentAccountModalProps {
   onUpdateAccount?: (updated: UserAccount) => void;
 }
 
-type AccountTab = 'profile' | 'friends' | 'groups' | 'privacy' | 'admin';
+type AccountTab = 'profile' | 'friends' | 'groups' | 'privacy';
 
 export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
   isOpen,
@@ -228,9 +223,8 @@ export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupChatMessageInput, setGroupChatMessageInput] = useState('');
 
-  // Privacy & Safety State (Blocked Users, Reports, Delete Account)
+  // Privacy & Safety State (Blocked Users, Delete Account)
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
-  const [myReports, setMyReports] = useState<SafetyReportRecord[]>([]);
   const [confirmDeleteAccountStep, setConfirmDeleteAccountStep] = useState<0 | 1 | 2>(0);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [deleteAccountResult, setDeleteAccountResult] = useState<string | null>(null);
@@ -256,7 +250,7 @@ export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
     }
   }, [account]);
 
-  // Realtime onSnapshot Listeners for Friends, Requests, Study Groups, Blocked Users & My Reports
+  // Realtime onSnapshot Listeners for Friends, Requests, Study Groups & Blocked Users
   useEffect(() => {
     if (!account.studentId) return;
 
@@ -297,15 +291,11 @@ export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
     // 4) Blocked users listener
     const unsubBlocked = subscribeToBlockedUsers((list) => setBlockedUsers(list));
 
-    // 5) My reports listener
-    const unsubReports = subscribeToMyReports((list) => setMyReports(list));
-
     return () => {
       unsubFriends();
       unsubRequests();
       unsubGroups();
       unsubBlocked();
-      unsubReports();
     };
   }, [account.studentId]);
 
@@ -764,25 +754,6 @@ export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span className="truncate">الخصوصية والأمان</span>
           </button>
-
-          {isCurrentUserAdmin() && (
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('admin');
-                setActiveGroupId(null);
-                setIsCreatingGroup(false);
-              }}
-              className={`col-span-2 sm:col-span-1 sm:flex-1 min-w-[120px] py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center ${
-                activeTab === 'admin'
-                  ? 'bg-indigo-600 text-white shadow-md'
-                  : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span className="truncate">إدارة البلاغات</span>
-            </button>
-          )}
         </div>
 
         {/* TAB 1: PERSONAL PROFILE & STUDENT ID CARD */}
@@ -1957,53 +1928,6 @@ export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
               )}
             </div>
 
-            {/* My Submitted Reports */}
-            <div className="p-4 sm:p-5 rounded-3xl bg-slate-50 dark:bg-stone-850 border border-slate-200 dark:border-stone-800 space-y-3">
-              <div className="flex items-center gap-2">
-                <Flag className="w-4 h-4 text-amber-600" />
-                <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                  بلاغاتي المرسلة ({myReports.length})
-                </h3>
-              </div>
-
-              {myReports.length === 0 ? (
-                <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-dashed border-slate-300 dark:border-stone-700 text-center text-xs text-slate-400">
-                  لم تُرسل أي بلاغات أمان بعد.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {myReports.map((rep) => {
-                    const statusMap: Record<string, { label: string; cls: string }> = {
-                      open: { label: 'قيد الانتظار', cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30' },
-                      reviewed: { label: 'قيد المراجعة', cls: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30' },
-                      resolved: { label: 'تمت المعالجة', cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' },
-                      dismissed: { label: 'مُغلق', cls: 'bg-slate-500/10 text-slate-600 dark:text-stone-400 border-slate-500/30' },
-                    };
-                    const st = statusMap[rep.status] || statusMap.open;
-                    return (
-                      <div
-                        key={rep.id}
-                        className="p-3 rounded-2xl bg-white dark:bg-stone-900 border border-slate-200 dark:border-stone-800 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                            {rep.targetName ? `${rep.targetName} — ` : ''}
-                            {rep.reason}
-                          </span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${st.cls}`}>
-                            {st.label}
-                          </span>
-                        </div>
-                        {rep.details && (
-                          <p className="text-[11px] text-slate-500 dark:text-stone-400">{rep.details}</p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
             {/* Danger Zone: Delete Account & Data */}
             <div className="p-4 sm:p-5 rounded-3xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900/60 space-y-3">
               <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
@@ -2076,13 +2000,6 @@ export const StudentAccountModal: React.FC<StudentAccountModalProps> = ({
                 </div>
               )}
             </div>
-          </div>
-        )}
-
-        {/* TAB 5: ADMIN MODERATION PANEL (Verified Admin Only) */}
-        {activeTab === 'admin' && isCurrentUserAdmin() && (
-          <div className="flex-1 overflow-y-auto pr-1">
-            <AdminModerationPanel />
           </div>
         )}
 

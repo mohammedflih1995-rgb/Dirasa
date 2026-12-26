@@ -31,25 +31,6 @@
       },
       "required": ["blockedUid", "createdAt"]
     },
-    "Report": {
-      "title": "Report",
-      "description": "User or content safety report submitted by a signed-in user.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "reporterUid": { "type": "string" },
-        "reporterStudentId": { "type": "string" },
-        "targetType": { "type": "string", "enum": ["user", "review", "reply", "message", "group"] },
-        "targetId": { "type": "string" },
-        "targetUid": { "type": "string" },
-        "targetName": { "type": "string" },
-        "reason": { "type": "string" },
-        "details": { "type": "string" },
-        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
-    },
     "StudentPublicCard": {
       "title": "StudentPublicCard",
       "description": "Minimal non-PII discovery card for finding study partners by studentId or username.",
@@ -240,10 +221,6 @@
     "/app_reviews/{reviewId}/replies/{replyId}": {
       "schema": "AppReview",
       "description": "Replies on app reviews."
-    },
-    "/reports/{reportId}": {
-      "schema": "Report",
-      "description": "User and content moderation reports."
     }
   }
 }

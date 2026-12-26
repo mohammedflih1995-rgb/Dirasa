@@ -459,6 +459,7 @@ service cloud.firestore {
             request.auth.uid in existing().memberUids
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'updatedAt'])
             && incoming().lastMessage is map
+            && incoming().lastMessage.keys().size() <= 10
             && incoming().updatedAt is timestamp
           ) ||
           // 3) Non-creator member Self-Leave (removes only their own uid from memberUids & members)
@@ -623,42 +624,6 @@ service cloud.firestore {
           && isValidId(replyId)
           && (existing().ownerUid == request.auth.uid || isAdmin());
       }
-    }
-
-    // ================================
-    // Safety Reports (User / Review / Reply / Message / Group)
-    // ================================
-    match /reports/{reportId} {
-      allow get: if isSignedIn()
-        && isValidId(reportId)
-        && (resource == null || existing().reporterUid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn()
-        && (existing().reporterUid == request.auth.uid || isAdmin());
-
-      allow create: if isSignedIn()
-        && isValidId(reportId)
-        && incoming().keys().hasAll(['id', 'reporterUid', 'targetType', 'targetId', 'reason', 'status', 'createdAt'])
-        && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterStudentId', 'targetType', 'targetId', 'targetUid', 'targetName', 'reason', 'details', 'status', 'createdAt'])
-        && incoming().id == reportId
-        && incoming().reporterUid == request.auth.uid
-        && optStr(incoming(), 'reporterStudentId', 64)
-        && incoming().targetType in ['user', 'review', 'reply', 'message', 'group']
-        && isNonEmptyString(incoming().targetId, 160)
-        && optStr(incoming(), 'targetUid', 128)
-        && optStr(incoming(), 'targetName', 120)
-        && isNonEmptyString(incoming().reason, 120)
-        && optStr(incoming(), 'details', 1000)
-        && incoming().status == 'open'
-        && incoming().createdAt == request.time;
-
-      allow update: if isAdmin()
-        && isValidId(reportId)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && incoming().status in ['open', 'reviewed', 'resolved', 'dismissed'];
-
-      allow delete: if isSignedIn()
-        && isValidId(reportId)
-        && (existing().reporterUid == request.auth.uid || isAdmin());
     }
 
     // ================================

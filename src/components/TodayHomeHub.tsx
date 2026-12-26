@@ -24,7 +24,7 @@ interface TodayHomeHubProps {
   currentStream: StreamType;
   currentAcademicYear: AcademicYearType;
   onOpenRevisions: () => void;
-  onOpenNotebookSubTab: (subTab: 'cheatsheets' | 'quiz_bank' | 'flashcards' | 'weekly_report') => void;
+  onOpenNotebookSubTab: (subTab: 'lessons' | 'cheatsheets' | 'quiz_bank' | 'flashcards' | 'weekly_report') => void;
   onOpenTeachers: () => void;
   onOpenPomodoro: () => void;
 }
@@ -384,46 +384,59 @@ export const TodayHomeHub: React.FC<TodayHomeHubProps> = React.memo(({
         </div>
       </div>
 
-      {/* Quiet Quick-Access Links Strip (Unboxed, scannable) */}
-      <div className="px-4 sm:px-5 py-2.5 border-t border-slate-100 dark:border-stone-800 flex items-center gap-4 overflow-x-auto text-xs font-bold text-slate-600 dark:text-stone-300 tabular-nums">
+      {/* Quiet Quick-Access Links Strip — Lessons, Summaries & Flashcards first */}
+      <div className="px-4 sm:px-5 py-2.5 border-t border-slate-100 dark:border-stone-800 flex items-center gap-3 overflow-x-auto scrollbar-none text-xs font-bold text-slate-600 dark:text-stone-300 tabular-nums">
+        <button
+          type="button"
+          onClick={() => onOpenNotebookSubTab('lessons')}
+          className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+        >
+          <BookOpen className="w-3.5 h-3.5 opacity-75" />
+          <span>الدروس</span>
+        </button>
+        <span className="text-slate-300 dark:text-stone-700 shrink-0" aria-hidden="true">·</span>
         <button
           type="button"
           onClick={() => onOpenNotebookSubTab('cheatsheets')}
           className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
         >
-          <BookOpen className="w-3.5 h-3.5 opacity-80" />
+          <Target className="w-3.5 h-3.5 opacity-75" />
           <span>الملخصات ({stats.completedSheetsCount})</span>
         </button>
-        <button
-          type="button"
-          onClick={() => onOpenNotebookSubTab('quiz_bank')}
-          className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
-        >
-          <HelpCircle className="w-3.5 h-3.5 opacity-80" />
-          <span>أسئلة QCM ({stats.qcmAnswered})</span>
-        </button>
+        <span className="text-slate-300 dark:text-stone-700 shrink-0" aria-hidden="true">·</span>
         <button
           type="button"
           onClick={() => onOpenNotebookSubTab('flashcards')}
           className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
         >
-          <Layers className="w-3.5 h-3.5 opacity-80" />
+          <Layers className="w-3.5 h-3.5 opacity-75" />
           <span>البطاقات ({stats.masteredLevelCount}/{stats.totalLevelCards})</span>
         </button>
+        <span className="text-slate-300 dark:text-stone-700 shrink-0" aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={() => onOpenNotebookSubTab('quiz_bank')}
+          className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+        >
+          <HelpCircle className="w-3.5 h-3.5 opacity-75" />
+          <span>الأسئلة ({stats.qcmAnswered})</span>
+        </button>
+        <span className="text-slate-300 dark:text-stone-700 shrink-0" aria-hidden="true">·</span>
         <button
           type="button"
           onClick={onOpenTeachers}
           className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
         >
-          <PlayCircle className="w-3.5 h-3.5 opacity-80" />
+          <PlayCircle className="w-3.5 h-3.5 opacity-75" />
           <span>الأساتذة{stats.unwatchedCount > 0 ? ` (${stats.unwatchedCount})` : ''}</span>
         </button>
+        <span className="text-slate-300 dark:text-stone-700 shrink-0" aria-hidden="true">·</span>
         <button
           type="button"
           onClick={() => onOpenNotebookSubTab('weekly_report')}
           className="inline-flex items-center gap-1.5 hover:text-teal-700 dark:hover:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
         >
-          <BarChart3 className="w-3.5 h-3.5 opacity-80" />
+          <BarChart3 className="w-3.5 h-3.5 opacity-75" />
           <span>تقريري</span>
         </button>
       </div>

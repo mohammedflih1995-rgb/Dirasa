@@ -60,7 +60,7 @@ try {
   firestoreInstance = initializeFirestore(
     app,
     {
-      experimentalAutoDetectLongPolling: true,
+      experimentalForceLongPolling: true,
       ignoreUndefinedProperties: true,
     },
     databaseId
@@ -72,38 +72,83 @@ export const db = firestoreInstance;
 
 export const googleProvider = new GoogleAuthProvider();
 
-async function testConnection() {
+let pendingConnectionTest: Promise<void> | null = null;
+
+async function isFirestoreEndpointReachable(): Promise<'reachable' | 'missing' | 'unreachable'> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${databaseId}/documents/test/connection`,
+      { method: 'GET', signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (res.status === 200 || res.status === 401 || res.status === 403) {
+      return 'reachable';
+    }
+    if (res.status === 404) {
+      return 'missing';
+    }
+    return 'unreachable';
+  } catch {
+    return 'unreachable';
+  }
+}
+
+function testConnection(): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
+    return Promise.resolve();
+  }
+  if (pendingConnectionTest) {
+    return pendingConnectionTest;
   }
 
-  // Wait briefly for auth state / network handshake before testing Firestore server reachability
-  await ensureAuth().catch(() => null);
-
-  const delays = [0, 1500, 3000];
-  for (let i = 0; i < delays.length; i++) {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return;
-    }
-    if (delays[i] > 0) {
-      await enableNetwork(db).catch(() => {});
-      await new Promise((resolve) => setTimeout(resolve, delays[i]));
-    }
+  pendingConnectionTest = (async () => {
     try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      return;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error || '');
-      const isOfflineErr =
-        msg.includes('the client is offline') || msg.includes('unavailable');
-      if (!isOfflineErr) {
-        return;
+      await ensureAuth().catch(() => null);
+
+      const delays = [0, 2000, 4000, 6000];
+      for (let i = 0; i < delays.length; i++) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return;
+        }
+        if (delays[i] > 0) {
+          await enableNetwork(db).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, delays[i]));
+        }
+        try {
+          await getDocFromServer(doc(db, 'test', 'connection'));
+          return;
+        } catch (error: any) {
+          const code = String(error?.code || '');
+          const msg = error instanceof Error ? error.message : String(error || '');
+          const isOfflineErr =
+            code === 'unavailable' ||
+            msg.includes('the client is offline') ||
+            msg.includes('unavailable');
+          if (!isOfflineErr) {
+            // Reached the Firestore backend (e.g. permission-denied or not-found)
+            return;
+          }
+          if (i === delays.length - 1 && (typeof navigator === 'undefined' || navigator.onLine)) {
+            const probe = await isFirestoreEndpointReachable();
+            if (probe === 'missing') {
+              console.error('Please check your Firebase configuration.');
+            } else if (probe === 'reachable') {
+              console.warn('Firestore SDK transport delayed; retrying network handshake.');
+              await enableNetwork(db).catch(() => {});
+            } else {
+              console.warn('Firestore temporarily unreachable from current network:', msg);
+            }
+          }
+        }
       }
-      if (i === delays.length - 1 && (typeof navigator === 'undefined' || navigator.onLine)) {
-        console.error('Please check your Firebase configuration.');
-      }
+    } finally {
+      pendingConnectionTest = null;
     }
-  }
+  })();
+
+  return pendingConnectionTest;
 }
 
 if (typeof window !== 'undefined') {

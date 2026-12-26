@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RotateCw,
   ChevronRight,
@@ -13,6 +13,9 @@ import {
   Trash2,
   X,
   Edit3,
+  Search,
+  List,
+  CreditCard,
 } from 'lucide-react';
 import { MathRenderer } from './MathRenderer';
 import {
@@ -31,6 +34,8 @@ interface OfflineFlashcardsProps {
   currentAcademicYear: AcademicYearType;
   initialSubject?: string;
   subjectTrigger?: number;
+  initialCardId?: string;
+  cardTrigger?: number;
 }
 
 interface CustomFlashcard extends FlashcardItem {
@@ -75,6 +80,8 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
   currentAcademicYear,
   initialSubject,
   subjectTrigger,
+  initialCardId,
+  cardTrigger,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'custom' | FlashcardCategory>('all');
   const [selectedSubject, setSelectedSubject] = useState<string>(initialSubject || 'all');
@@ -82,6 +89,8 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
   const [isFlipped, setIsFlipped] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [shuffleSeed, setShuffleSeed] = useState(0);
+  const [cardSearch, setCardSearch] = useState('');
+  const [viewMode, setViewMode] = useState<'card' | 'list'>('card');
 
   const [masteredIds, setMasteredIds] = useState<string[]>(() => {
     try {
@@ -113,16 +122,7 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
     if (initialSubject && subjectTrigger) {
       setSelectedCategory('all');
       setOnlyUnmastered(false);
-      setSelectedSubject(initialSubject);
-      setCurrentIndex(0);
-      setIsFlipped(false);
-    }
-  }, [initialSubject, subjectTrigger]);
-
-  useEffect(() => {
-    if (initialSubject && subjectTrigger) {
-      setSelectedCategory('all');
-      setOnlyUnmastered(false);
+      setCardSearch('');
       setSelectedSubject(initialSubject);
       setCurrentIndex(0);
       setIsFlipped(false);
@@ -163,11 +163,15 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
   }, [levelCards]);
 
   const deck = useMemo(() => {
+    const q = cardSearch.trim().toLowerCase();
     const filtered = levelCards.filter((c) => {
       if (selectedCategory === 'custom' && !c.isCustom) return false;
       if (selectedCategory !== 'all' && selectedCategory !== 'custom' && c.category !== selectedCategory) return false;
       if (selectedSubject !== 'all' && c.subject !== selectedSubject) return false;
       if (onlyUnmastered && masteredIds.includes(c.id)) return false;
+      if (q && !c.front.toLowerCase().includes(q) && !c.back.toLowerCase().includes(q) && !c.subject.toLowerCase().includes(q)) {
+        return false;
+      }
       return true;
     });
     if (shuffleSeed === 0) return filtered;
@@ -177,7 +181,25 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
       [copy[i], copy[j]] = [copy[j], copy[i]];
     }
     return copy;
-  }, [levelCards, selectedCategory, selectedSubject, onlyUnmastered, masteredIds, shuffleSeed]);
+  }, [levelCards, selectedCategory, selectedSubject, onlyUnmastered, masteredIds, shuffleSeed, cardSearch]);
+
+  const lastHandledCardJumpRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!initialCardId || !cardTrigger) return;
+    if (lastHandledCardJumpRef.current === cardTrigger) return;
+    lastHandledCardJumpRef.current = cardTrigger;
+
+    setSelectedCategory('all');
+    setSelectedSubject('all');
+    setOnlyUnmastered(false);
+    setCardSearch('');
+    setShuffleSeed(0);
+    setViewMode('card');
+    setIsFlipped(false);
+    const idx = levelCards.findIndex((c) => c.id === initialCardId);
+    if (idx >= 0) setCurrentIndex(idx);
+  }, [initialCardId, cardTrigger, levelCards]);
 
   const safeIndex = deck.length > 0 ? Math.min(currentIndex, deck.length - 1) : 0;
   const activeCard = deck[safeIndex];
@@ -480,16 +502,78 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
         </form>
       )}
 
-      {/* Category & Subject Filters */}
+      {/* Search + Compact Single-Row Filters */}
       <div className="space-y-2.5">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={cardSearch}
+              onChange={(e) => {
+                setCardSearch(e.target.value);
+                setCurrentIndex(0);
+                setIsFlipped(false);
+              }}
+              placeholder="ابحث داخل البطاقات عن تاريخ، قانون أو مصطلح..."
+              aria-label="البحث في البطاقات"
+              className="w-full min-h-[42px] text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-stone-700 bg-white dark:bg-stone-900 pr-9 pl-9 py-2 text-slate-900 dark:text-stone-100 outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20"
+            />
+            {cardSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCardSearch('');
+                  setCurrentIndex(0);
+                }}
+                aria-label="مسح البحث"
+                className="absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-stone-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-stone-800 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('card')}
+              aria-label="عرض البطاقة"
+              title="عرض البطاقة"
+              className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-bold transition-colors cursor-pointer ${
+                viewMode === 'card'
+                  ? 'bg-white dark:bg-stone-900 text-teal-700 dark:text-teal-300 shadow-xs'
+                  : 'text-slate-500 dark:text-stone-400'
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">بطاقة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              aria-label="عرض القائمة"
+              title="عرض كقائمة سريعة"
+              className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-bold transition-colors cursor-pointer ${
+                viewMode === 'list'
+                  ? 'bg-white dark:bg-stone-900 text-teal-700 dark:text-teal-300 shadow-xs'
+                  : 'text-slate-500 dark:text-stone-400'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">قائمة</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
           {(
             [
               { id: 'all', label: `الكل (${levelCards.length})` },
-              { id: 'dates', label: 'تواريخ ومعالم' },
-              { id: 'terms', label: 'مصطلحات وتعريفات' },
-              { id: 'laws', label: 'قوانين وعلاقات' },
-              { id: 'custom', label: `بطاقاتي الخاصة (${customCountInLevel})` },
+              { id: 'dates', label: 'تواريخ' },
+              { id: 'terms', label: 'مصطلحات' },
+              { id: 'laws', label: 'قوانين' },
+              { id: 'custom', label: `بطاقاتي (${customCountInLevel})` },
             ] as const
           ).map((cat) => (
             <button
@@ -500,12 +584,12 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
                 setCurrentIndex(0);
                 setIsFlipped(false);
               }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 selectedCategory === cat.id
                   ? cat.id === 'custom'
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : 'bg-amber-500 text-white shadow-sm'
-                  : 'bg-white dark:bg-stone-800 border border-slate-200 dark:border-stone-700 text-slate-700 dark:text-stone-200'
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-amber-500 text-white'
+                  : 'bg-white dark:bg-stone-900 border border-slate-200 dark:border-stone-700 text-slate-700 dark:text-stone-200 hover:border-amber-400'
               }`}
             >
               {cat.label}
@@ -513,7 +597,7 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
           <button
             type="button"
             onClick={() => {
@@ -521,10 +605,10 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
               setCurrentIndex(0);
               setIsFlipped(false);
             }}
-            className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+            className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               selectedSubject === 'all'
                 ? 'bg-teal-600 text-white'
-                : 'bg-slate-100 dark:bg-stone-800 text-slate-600 dark:text-stone-300'
+                : 'bg-slate-100 dark:bg-stone-800 text-slate-600 dark:text-stone-300 hover:bg-slate-200 dark:hover:bg-stone-700'
             }`}
           >
             كل المواد
@@ -538,10 +622,10 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
                 setCurrentIndex(0);
                 setIsFlipped(false);
               }}
-              className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+              className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 selectedSubject === subj
                   ? 'bg-teal-600 text-white'
-                  : 'bg-slate-100 dark:bg-stone-800 text-slate-600 dark:text-stone-300'
+                  : 'bg-slate-100 dark:bg-stone-800 text-slate-600 dark:text-stone-300 hover:bg-slate-200 dark:hover:bg-stone-700'
               }`}
             >
               {subj} ({count})
@@ -550,7 +634,7 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
         </div>
       </div>
 
-      {/* Active Flashcard */}
+      {/* Active Flashcard or Quick Scan List */}
       {!activeCard ? (
         <div className="rounded-3xl border border-slate-200 dark:border-stone-700 bg-white dark:bg-stone-900 p-10 text-center space-y-3">
           <Sparkles className="w-10 h-10 text-emerald-500 mx-auto" />
@@ -586,6 +670,40 @@ export const OfflineFlashcards: React.FC<OfflineFlashcardsProps> = React.memo(({
               عرض جميع البطاقات
             </button>
           </div>
+        </div>
+      ) : viewMode === 'list' ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-stone-800 bg-white dark:bg-stone-900 divide-y divide-slate-100 dark:divide-stone-800 overflow-hidden">
+          {deck.map((card, idx) => {
+            const isMastered = masteredIds.includes(card.id);
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => {
+                  setCurrentIndex(idx);
+                  setIsFlipped(false);
+                  setViewMode('card');
+                }}
+                className="w-full px-4 py-3 text-right hover:bg-slate-50 dark:hover:bg-stone-800/60 transition-colors cursor-pointer flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1 flex-1">
+                  <div className="text-xs text-slate-500 dark:text-stone-400">
+                    {card.subject} · {FLASHCARD_CATEGORY_META[card.category].label}
+                    {isMastered ? ' · متقنة' : ''}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                    <MathRenderer content={card.front} />
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-stone-300 line-clamp-2 leading-relaxed">
+                    <MathRenderer content={card.back} />
+                  </div>
+                </div>
+                <span className="text-xs font-bold text-teal-600 dark:text-teal-400 shrink-0 mt-1">
+                  فتح
+                </span>
+              </button>
+            );
+          })}
         </div>
       ) : (
         <div className="space-y-4">

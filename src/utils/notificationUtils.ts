@@ -45,11 +45,12 @@ export function isLegacyOrFakeNotification(item: Partial<CompanionNotification> 
     return true;
   }
 
-  // Strip legacy mock group invites / fake peers (while preserving real Firestore requests/DMs)
+  // Strip legacy mock group invites / fake peers (while preserving real Firestore requests/DMs/group replies)
   const isRealSocialId =
     id.startsWith('req-') ||
     id.startsWith('acc-') ||
     id.startsWith('chat-msg-') ||
+    id.startsWith('group-msg-') ||
     id.startsWith('grouped-msg-');
 
   if (!isRealSocialId) {

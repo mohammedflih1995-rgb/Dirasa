@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
@@ -23,7 +23,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const firebaseConfigRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf-8');
-const firebaseConfig = JSON.parse(firebaseConfigRaw) as { projectId?: string };
+const firebaseConfig = JSON.parse(firebaseConfigRaw) as {
+  projectId?: string;
+};
 const firebaseProjectId = firebaseConfig?.projectId;
 if (!firebaseProjectId || firebaseProjectId === 'remixed-project-id') {
   throw new Error('Invalid or missing projectId in firebase-applet-config.json');
@@ -202,6 +204,168 @@ const aiTts = new GoogleGenAI({
     },
   },
 });
+
+// Lightweight bounded LRU response cache for deterministic study explanations & motivation cards
+const TEXT_CACHE_MAX_ENTRIES = 50;
+const TEXT_CACHE_TTL_MS = 30 * 60 * 1000;
+const textResponseCache = new Map<string, { value: string; cachedAt: number }>();
+
+function getCachedTextResponse(key: string): string | null {
+  const entry = textResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt >= TEXT_CACHE_TTL_MS) {
+    textResponseCache.delete(key);
+    return null;
+  }
+  textResponseCache.delete(key);
+  textResponseCache.set(key, entry);
+  return entry.value;
+}
+
+function setCachedTextResponse(key: string, value: string): void {
+  if (!value || !value.trim()) return;
+  if (textResponseCache.size >= TEXT_CACHE_MAX_ENTRIES) {
+    const oldestKey = textResponseCache.keys().next().value;
+    if (oldestKey) textResponseCache.delete(oldestKey);
+  }
+  textResponseCache.set(key, { value, cachedAt: Date.now() });
+}
+
+// Convert legacy contents shapes cleanly to Interactions API input format
+function normalizeToInteractionInput(contents: any): any {
+  if (typeof contents === 'string') return contents;
+  if (!Array.isArray(contents)) return String(contents ?? '');
+
+  // Check if it's a multi-turn [{ role, parts }] array
+  if (contents.length > 0 && contents[0] && typeof contents[0].role === 'string' && Array.isArray(contents[0].parts)) {
+    return contents.map((turn: any) => {
+      const blocks = (turn.parts || [])
+        .map((p: any) => {
+          if (p?.inlineData?.data) {
+            return {
+              type: 'image',
+              mime_type: p.inlineData.mimeType || 'image/jpeg',
+              data: p.inlineData.data,
+            };
+          }
+          if (typeof p?.text === 'string' && p.text.length > 0) {
+            return { type: 'text', text: p.text };
+          }
+          return null;
+        })
+        .filter(Boolean);
+      return {
+        type: turn.role === 'model' ? 'model_output' : 'user_input',
+        content: blocks.length > 0 ? blocks : [{ type: 'text', text: '' }],
+      };
+    });
+  }
+
+  // Otherwise multimodal single-turn [{ inlineData }, { text }]
+  const blocks = contents
+    .map((part: any) => {
+      if (part?.inlineData?.data) {
+        return {
+          type: 'image',
+          mime_type: part.inlineData.mimeType || 'image/jpeg',
+          data: part.inlineData.data,
+        };
+      }
+      if (typeof part?.text === 'string') {
+        return { type: 'text', text: part.text };
+      }
+      return null;
+    })
+    .filter(Boolean);
+
+  return blocks.length > 0 ? blocks : '';
+}
+
+function extractInteractionCitations(interaction: any): Array<{ title: string; url: string }> {
+  const results: Array<{ title: string; url: string }> = [];
+  const seen = new Set<string>();
+  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+
+  for (const step of steps) {
+    if (step?.type === 'model_output' && Array.isArray(step.content)) {
+      for (const block of step.content) {
+        if (block?.type === 'text' && Array.isArray(block.annotations)) {
+          for (const ann of block.annotations) {
+            const url = ann?.url;
+            if (ann?.type === 'url_citation' && typeof url === 'string' && /^https?:\/\//i.test(url) && !seen.has(url)) {
+              seen.add(url);
+              results.push({
+                title: (ann.title && String(ann.title).trim()) || 'مصدر موثق',
+                url,
+              });
+            }
+          }
+        }
+      }
+    } else if (step?.type === 'google_search_result' && Array.isArray(step.result)) {
+      for (const res of step.result) {
+        const url = res?.url;
+        if (typeof url === 'string' && /^https?:\/\//i.test(url) && !seen.has(url)) {
+          seen.add(url);
+          results.push({
+            title: (res.title && String(res.title).trim()) || 'مصدر موثق',
+            url,
+          });
+        }
+      }
+    }
+  }
+  return results;
+}
+
+// Helper for compact, ultra-fast chat system prompt (reduces TTFT drastically while preserving accuracy)
+function buildFastChatPrompt(opts: {
+  academicYear?: string;
+  stream?: string;
+  studentName?: string;
+  techBranch?: string;
+  tone: 'algerian_darja' | 'simplified_fusha';
+  responseStyle?: string;
+  specialtyDirective: string;
+  isGreeting?: boolean;
+  isFatigued?: boolean;
+  lastUserMsg?: string;
+}) {
+  const yearMap: Record<string, string> = {
+    '3as_bac': '3 ثانوي بكالوريا الجزائر (BAC)',
+    '2as': '2 ثانوي (2AS) الجزائر',
+    '1as': '1 ثانوي (1AS) الجزائر',
+    '4am_bem': '4 متوسط (BEM) الجزائر',
+  };
+  const yearLabel = yearMap[opts.academicYear || '3as_bac'] || 'بكالوريا الجزائر';
+  const nameNote = opts.studentName ? `اسم الطالب: ${opts.studentName}.` : '';
+  const styleNote =
+    opts.responseStyle === 'professional'
+      ? 'الأسلوب: أكاديمي فصيح منظم ودقيق.'
+      : opts.responseStyle === 'drills'
+      ? 'الأسلوب: اشرح ثم أضف سؤال تطبيق سريع.'
+      : 'الأسلوب: مبسط وواضح وسهل الفهم.';
+  const toneNote =
+    opts.tone === 'simplified_fusha'
+      ? 'اللغة: عربية فصحى مبسطة وسلسة.'
+      : 'اللغة: عربية تعليمية واضحة ممزوجة بدارجة جزائرية مهذبة.';
+
+  let extra = '';
+  if (opts.isGreeting) {
+    extra += '\n- الطالب يحييك فقط: رد بلطف واختصار واسأله بأي درس يبدأ اليوم دون خطب طويلة.';
+  }
+  if (opts.isFatigued) {
+    extra += '\n- الطالب متعب أو قلق: واسه بدفء أخوي واقترح استراحة قصيرة ثم العودة بهدوء.';
+  }
+
+  return `أنت "طالب متفوّق"، مرشد أكاديمي ذكي لمنهاج ${yearLabel}. ${nameNote}
+${opts.specialtyDirective}
+- ${styleNote}
+- ${toneNote}
+- لا تستخدم عبارات فوقية مثل "يا بني" أو "يا تلميذي"؛ خاطبه بودّ كرفيق ذكي.
+- أجب مباشرة وكاملاً من أول رسالة دون تسويف، واستخدم Markdown واضحاً وLaTeX ($...$ و $$...$$) للمعادلات.
+- لا تخترع أي روابط URL وهمية؛ سيعرض النظام المصادر الحقيقية أسفل ردك تلقائياً.${extra}`;
+}
 
 // Helper to build realistic human educator prompt adapted to student's academic year, stream and explanation tone
 function buildHumanEducatorPrompt(opts: {
@@ -517,7 +681,7 @@ function buildCurriculumLessonLinks(
   return links;
 }
 
-// Helper for AI generation with multi-model resilience & low-latency failover
+// Helper for fast AI generation via Interactions API with low thinking latency & canonical models
 async function callGemini(contents: any, systemInstruction?: string, enableSearch = false, jsonMode = false) {
   if (!apiKey) {
     throw new Error('مفتاح الذكاء الاصطناعي غير متوفر في الخادم حالياً.');
@@ -525,13 +689,14 @@ async function callGemini(contents: any, systemInstruction?: string, enableSearc
 
   const preferLiteFirst = Date.now() < hydrogenCooldownUntil;
   const modelsToTry = preferLiteFirst
-    ? ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-    : ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+    ? ['gemini-helium', 'gemini-3.5-flash-lite']
+    : ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 
   const baseInstruction =
     systemInstruction ||
-    'أنت الأستاذ الافتراضي والرفيق التعليمي المعتمد في بكالوريا الجزائر، تقدم شروحاً مفصلة ومعمقة وفق التفكير المتسلسل (Chain-of-Thought) تمنع الإجابات المختصرة وتضمن الكتابة الشاملة للخطوات والقوانين بالمنهجية الرسمية.';
+    'أنت الأستاذ الافتراضي والرفيق التعليمي المعتمد في بكالوريا الجزائر، تقدم شروحاً دقيقة وواضحة بالمنهجية الرسمية.';
 
+  const input = normalizeToInteractionInput(contents);
   let lastError: any = null;
   let searchAllowed = enableSearch && Date.now() >= googleSearchCooldownUntil;
 
@@ -539,37 +704,34 @@ async function callGemini(contents: any, systemInstruction?: string, enableSearc
     const searchOptions = searchAllowed ? [true, false] : [false];
 
     for (const withSearch of searchOptions) {
-      const config: any = {
-        systemInstruction: baseInstruction,
+      const params: any = {
+        model,
+        input,
+        system_instruction: baseInstruction,
+        store: false,
       };
 
+      if (model === 'gemini-helium') {
+        params.generation_config = { thinking_level: 'minimal' };
+      } else if (model === 'gemini-4-hydrogen') {
+        params.generation_config = { thinking_level: 'low' };
+      }
+
       if (jsonMode) {
-        config.responseMimeType = 'application/json';
+        params.response_format = { type: 'text', mime_type: 'application/json' };
       }
 
       if (withSearch) {
-        config.tools = [{ googleSearch: {} }];
+        params.tools = [{ type: 'google_search' }];
       }
 
-      if (model === 'gemini-4-hydrogen') {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
-
-      const timeoutMs = withSearch ? 22000 : 18000;
+      const timeoutMs = withSearch ? 18000 : 14000;
 
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const response = await withTimeout(
-            ai.models.generateContent({
-              model,
-              contents,
-              config,
-            }),
-            timeoutMs
-          );
-
-          if (response.text) {
-            return response.text;
+          const interaction: any = await withTimeout(ai.interactions.create(params), timeoutMs);
+          if (interaction?.output_text && String(interaction.output_text).trim()) {
+            return String(interaction.output_text);
           }
           break;
         } catch (err: any) {
@@ -596,7 +758,7 @@ async function callGemini(contents: any, systemInstruction?: string, enableSearc
           }
 
           if (isTransient503 && attempt === 0 && !withSearch && model !== 'gemini-4-hydrogen') {
-            await wait(500);
+            await wait(350);
             continue;
           }
           break;
@@ -780,9 +942,18 @@ app.post('/api/ai/explain', async (req: Request, res: Response) => {
 
 اشرح الدرس فوراً بالتدرج المنطقي المحدد: التعريف، المفاهيم الأساسية، أمثلة تطبيقية محلولة خطوة بخطوة، أسئلة الدرس في البكالوريا، وقسم تحذيرات البكالوريا الرسمية في النهاية موضحاً فخاخ تصحيح وزارة التربية الوطنية لهذا الدرس تحديداً.`;
 
+    const explainCacheKey = `explain:${academicYear || gradeLevel || ''}:${stream || ''}:${techBranch || ''}:${subject || ''}:${effectiveTone}:${style || ''}:${String(topic).trim().toLowerCase()}`;
+    const cachedExplain = getCachedTextResponse(explainCacheKey);
+    if (cachedExplain) {
+      return res.json({ result: cachedExplain, cached: true });
+    }
+
     let explanation = '';
     try {
       explanation = (await callGemini(prompt, systemInstruction)) || '';
+      if (explanation) {
+        setCachedTextResponse(explainCacheKey, explanation);
+      }
     } catch (err: any) {
       console.warn('Explain call error:', err);
     }
@@ -866,10 +1037,18 @@ app.post('/api/ai/schedule', async (req: Request, res: Response) => {
       sleepTime,
       wakeTime,
       customNotes,
+      textPrompt: clientTextPrompt,
       studentName,
       timetableImageBase64,
       techBranch,
     } = req.body;
+
+    const effectiveNotes = [
+      typeof customNotes === 'string' ? customNotes.trim() : '',
+      typeof clientTextPrompt === 'string' ? clientTextPrompt.trim() : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const systemInstruction = buildHumanEducatorPrompt({
       academicYear,
@@ -877,7 +1056,8 @@ app.post('/api/ai/schedule', async (req: Request, res: Response) => {
       studentName,
       techBranch,
       roleSpecialty: `تصميم جدول دراسي أسبوعي ويومي إنساني، واقعي، مبني على علم الأعصاب والراحة النفسية (جلسات بومودورو، فترات استرجاع طاقة، توازن النوم وتجنب الاحتراق الذهني).
-إذا تم تقديم صورة لاستعمال الزمن المدرسي (جدول الحصص)، قم بتحليلها وقراءة أوقات الفراغ بدقة لبناء جدول مراجعة يكمل الدوام المدرسي دون أي تضارب.`,
+إذا تم تقديم صورة لاستعمال الزمن المدرسي (جدول الحصص)، قم بتحليلها وقراءة أوقات الفراغ بدقة لبناء جدول مراجعة يكمل الدوام المدرسي دون أي تضارب.
+أدرج التوزيع الأسبوعي بوضوح باستخدام أسماء الأيام (السبت، الأحد، الإثنين، الثلاثاء، الأربعاء، الخميس، الجمعة) مع أوقات بصيغة HH:MM - HH:MM (مثال: 18:00 - 19:30: المادة - الهدف).`,
     });
 
     const textPrompt = `صمم جدولاً دراسياً حقيقياً ومريحاً للأعصاب للتلميذ:
@@ -890,7 +1070,7 @@ app.post('/api/ai/schedule', async (req: Request, res: Response) => {
 - المواد القوية: ${strongSubjects || 'العلوم واللغات'}
 - موعد الاستيقاظ: ${wakeTime || '06:30'}
 - موعد النوم: ${sleepTime || '22:30'}
-- ملاحظات خاصة: ${customNotes || 'أريد جدولاً يريحني نفسياً ولا يشعرني بالاختناق'}`;
+- ملاحظات وأوقات دوام خاصة: ${effectiveNotes || 'أريد جدولاً يريحني نفسياً ولا يشعرني بالاختناق'}`;
 
     let contents: any = textPrompt;
 
@@ -917,53 +1097,18 @@ ${textPrompt}`,
     }
 
     let schedule = '';
-    const modelsToTry = ['gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest'];
-
-    for (const model of modelsToTry) {
-      try {
-        const config: any = {
-          systemInstruction,
-          temperature: 0.7,
-        };
-        if (model === 'gemini-3.8-flash') {
-          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        }
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents,
-            config,
-          }),
-          35000
-        );
-        if (response && response.text) {
-          schedule = response.text;
-          break;
-        }
-      } catch (aiErr) {
-        console.warn(`Model ${model} schedule generation failed, trying next...`, aiErr);
-      }
+    try {
+      schedule = (await callGemini(contents, systemInstruction)) || '';
+    } catch (aiErr) {
+      console.warn('Schedule generation with primary input failed, trying text fallback...', aiErr);
     }
 
     // If image analysis failed or timed out, retry with textPrompt alone
     if (!schedule && contents !== textPrompt) {
       try {
-        const textResp = await withTimeout(
-          ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: textPrompt,
-            config: {
-              systemInstruction,
-              temperature: 0.7,
-            },
-          }),
-          25000
-        );
-        if (textResp && textResp.text) {
-          schedule = textResp.text;
-        }
+        schedule = (await callGemini(textPrompt, systemInstruction)) || '';
       } catch (retryErr) {
-        console.warn('Text-only retry failed:', retryErr);
+        console.warn('Text-only schedule retry failed:', retryErr);
       }
     }
 
@@ -1116,7 +1261,16 @@ ${situation && situation !== 'طالب يستعد للامتحانات المص�
 
 اكتب له رسالة من القلب تلامس روحه، تركز تحديداً على معالجة المشكلة المذكورة أعلاه (${feelingText}) دون استطراد في مواضيع أخرى.`;
 
+    const motivateCacheKey = `motivate:${academicYear || ''}:${stream || ''}:${feelingText.toLowerCase()}:${String(situation || '').trim().toLowerCase()}`;
+    const cachedMotivation = getCachedTextResponse(motivateCacheKey);
+    if (cachedMotivation) {
+      return res.json({ result: cachedMotivation, cached: true });
+    }
+
     const motivation = await callGemini(prompt, systemInstruction);
+    if (motivation) {
+      setCachedTextResponse(motivateCacheKey, motivation);
+    }
     res.json({ result: motivation });
   } catch (error: any) {
     console.error('Error in /api/ai/motivate:', error);
@@ -1152,35 +1306,7 @@ app.post('/api/ai/quiz', async (req: Request, res: Response) => {
 
 أنشئ الأسئلة وأرجع كود JSON فقط دون علامات markdown إضافية إذا أمكن.`;
 
-    let text = '{}';
-    const quizModels = [
-      'gemini-3.8-flash',
-      'gemini-3.1-flash-lite',
-      'gemini-flash-latest',
-    ];
-    for (const qm of quizModels) {
-      try {
-        const config: any = {
-          systemInstruction,
-          responseMimeType: 'application/json',
-        };
-        if (qm === 'gemini-3.8-flash') {
-          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        }
-        const response = await ai.models.generateContent({
-          model: qm,
-          contents: prompt,
-          config,
-        });
-        if (response.text) {
-          text = response.text;
-          break;
-        }
-      } catch (qErr: any) {
-        console.warn(`Quiz model ${qm} failed, trying next:`, qErr?.message || qErr);
-        if (qErr?.message?.includes('429')) await wait(300);
-      }
-    }
+    const text = (await callGemini(prompt, systemInstruction, false, true)) || '{}';
     let quizData;
     try {
       quizData = JSON.parse(text);
@@ -1240,12 +1366,14 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
         trimmedLastMsg
       );
 
-    // Enable live Google Search Grounding ONLY on substantive academic/news questions
+    // Enable live Google Search Grounding ONLY when the student genuinely needs live/web/official info
     const needsSearch =
       !isGreetingOrHowAreYou &&
       !isGratitudeOrShortAck &&
       !isStudentFatiguedOrStressed &&
-      trimmedLastMsg.length >= 3;
+      /(أخبار|اخبار|جديد|بلاغ|بيان|وزارة|موعد|رزنامة|تاريخ الباك|تاريخ البيام|تسجيلات|نتائج|رسمي|2026|2027|مصدر|مصادر|رابط|روابط|بحث|ابحث|فيديو|يوتيوب|youtube|موقع|بوابة|ديوان)/i.test(
+        trimmedLastMsg
+      );
 
     let effectiveStream = stream || 'scientific';
     let resolvedBranch = effectiveStream === 'tech_math' ? techBranch : undefined;
@@ -1342,26 +1470,17 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
   * شرح واضح وسلس يسهل الحفظ والفهم السريع بأسلوب مريح.`;
     }
 
-    let systemInstruction = buildHumanEducatorPrompt({
+    const systemInstruction = buildFastChatPrompt({
       academicYear,
       stream: effectiveStream,
       studentName,
-      mood,
       techBranch: resolvedBranch,
       tone: effectiveTone,
-      roleSpecialty: `أنت المرشد الأكاديمي والرفيق الدراسي الذكي للطلاب في الجزائر.
-${specialtyDirective}
-${styleDirective}
-- **قاعدة الإجابة الفورية والحاسمة (ممنوع التسويف)**:
-  * أجب فوراً ومباشرة وبشكل كامل ومفصل على سؤال الطالب من رسالته الأولى!
-  * يُمنع منعاً باتاً قول "يرجى تزويدي بنص المسألة أو المعطيات" عندما يطرح الطالب سؤالاً معرفياً أو يطلب درساً أو تواريخ أو ملخصاً أو مصادر!
-- **هيكلة الإجابات الدراسية (دروس، تواريخ، ملخصات، مصادر)**:
-  * عندما يطلب الطالب تواريخ درس (مثل تواريخ الحرب الباردة أو الثورة التحريرية) أو شرح درس أو ملخصاً أو رابطاً/مصادر:
-    1. **📖 الإجابة والتواريخ أو الشرح التفصيلي**: قدّم كل التواريخ أو المفاهيم بدقة وترتيب زمني واضح ومعتمد في المنهاج الجزائري.
-    2. **📝 ملخص سريع للمراجعة**: قدّم خلاصة مركزة تساعده على الحفظ والمراجعة السريعة.
-    3. **📚 توثيق المصادر**: لا تخترع روابط URL وهمية داخل النص؛ سيتولى النظام عرض المصادر الحقيقية المأخوذة من البحث وروابط الدرس المباشرة أسفل ردك تلقائياً.
-- في المعادلات الرياضية والكيميائية استخدم صيغة LaTeX القياسية ($...$ و $$...$$).
-- نبرة الشرح والحديث: ${effectiveTone === 'simplified_fusha' ? 'اللغة العربية الفصحى المبسطة والواضحة التعليمية' : 'العربية التعليمية الواضحة الممزوجة بالدارجة الجزائرية المهذبة والدافئة'}.`,
+      responseStyle,
+      specialtyDirective,
+      isGreeting: isGreetingOrHowAreYou,
+      isFatigued: isStudentFatiguedOrStressed,
+      lastUserMsg,
     });
 
     let validMessages = boundedMessages.filter(
@@ -1373,10 +1492,8 @@ ${styleDirective}
       return res.status(400).json({ error: 'يرجى كتابة رسالتك أولاً' });
     }
 
-    if (validMessages.length > 12) {
-      const initialSeed = validMessages.slice(firstUserIndex, firstUserIndex + 2);
-      const recentContext = validMessages.slice(-10);
-      validMessages = [...initialSeed, ...recentContext];
+    if (validMessages.length > 10) {
+      validMessages = validMessages.slice(-10);
     } else {
       validMessages = validMessages.slice(firstUserIndex);
     }
@@ -1397,119 +1514,11 @@ ${styleDirective}
       }
     }
 
-    if (isGreetingOrHowAreYou) {
-      systemInstruction += `\n\n🎯 تنبيه لرسالة التحية ("${lastUserMsg}"):
-أجب بلطف ودفء إنساني طبيعي، واسأل الطالب عما يود مراجعته اليوم دون خطب طويلة أو سرد معاملات.`;
-    }
-
-    if (isStudentFatiguedOrStressed) {
-      systemInstruction += `\n\n🎯 تنبيه إنساني عاجل لرسالة التعب ("${lastUserMsg}"):
-أجب بتعاطف أخوي دافئ وطمئنه وشجعه وانصحه باستراحة قصيرة مستحقة قبل المتابعة.`;
-    }
-
     if (!apiKey) {
       return res.status(503).json({
         error: 'خدمة الذكاء الاصطناعي غير مفعلة حالياً لعدم توفر مفتاح الاتصال.',
         code: 'MISSING_API_KEY',
       });
-    }
-
-    const hydrogenAvailable = Date.now() >= hydrogenCooldownUntil;
-    const modelsToTry =
-      hydrogenAvailable && needsSearch
-        ? ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-        : ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
-    let useSearchNow = needsSearch && Date.now() >= googleSearchCooldownUntil;
-    let replyText = '';
-    let sources: Array<{ title: string; url: string }> = [];
-    let lastError: any = null;
-
-    for (const model of modelsToTry) {
-      const searchModes = useSearchNow ? [true, false] : [false];
-
-      for (const withSearch of searchModes) {
-        const cfg: any = { systemInstruction };
-        if (withSearch) {
-          cfg.tools = [{ googleSearch: {} }];
-        }
-        if (model === 'gemini-4-hydrogen') {
-          cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        }
-
-        const timeoutMs = withSearch ? 18000 : 12000;
-        const maxAttempts = !withSearch && model !== 'gemini-4-hydrogen' ? 2 : 1;
-
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          try {
-            const response = await withTimeout(
-              ai.models.generateContent({
-                model,
-                contents: formattedContents,
-                config: cfg,
-              }),
-              timeoutMs
-            );
-
-            if (response.text && response.text.trim()) {
-              replyText = response.text.trim();
-              sources = extractGroundingSources(response);
-              break;
-            }
-            break;
-          } catch (err: any) {
-            lastError = err;
-            const errMsg = String(err?.message || err);
-            const isQuota429 = err?.status === 429 || errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED');
-            const isTransient503 = err?.status === 503 || errMsg.includes('503') || errMsg.includes('UNAVAILABLE');
-            const isTimedOut = errMsg.toLowerCase().includes('timed out');
-
-            if (isQuota429) {
-              console.info(`Chat model ${model} (search=${withSearch}) hit quota 429; cooling down and failing over.`);
-            } else {
-              console.warn(`Chat model ${model} (search=${withSearch}, try=${attempt + 1}) failed:`, errMsg);
-            }
-
-            if (model === 'gemini-4-hydrogen' && (isQuota429 || isTransient503 || isTimedOut)) {
-              hydrogenCooldownUntil = Date.now() + (isQuota429 ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS);
-            }
-
-            if (withSearch && (isQuota429 || isTransient503 || isTimedOut)) {
-              // Grounding tool quota or pressure — cool down search and immediately fall back to plain model!
-              googleSearchCooldownUntil = Date.now() + (isQuota429 ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS);
-              useSearchNow = false;
-              break;
-            }
-
-            if (isTransient503 && attempt === 0 && !withSearch && maxAttempts > 1) {
-              await wait(450);
-              continue;
-            }
-            break;
-          }
-        }
-
-        if (replyText) break;
-      }
-
-      if (replyText) break;
-    }
-
-    // Guaranteed warm fast replies ONLY for explicit greeting, gratitude, or fatigue intents if upstream is overloaded
-    if (!replyText && isStudentFatiguedOrStressed) {
-      replyText =
-        effectiveTone === 'simplified_fusha'
-          ? `سلامتك وألف سلامة من التعب يا صديقي العزيز، أسأل الله أن يمدك بالقوة والعافية! 🤍\n\nخذ استراحة قصيرة لمدة 15 إلى 20 دقيقة بعيداً عن الشاشات، ثم نكمل معاً بهدوء وخطوة بخطوة. ✨`
-          : `سلامتك من التعب يا صديقي العزيز، ربي يعطيك الصحة ويقويك! 🤍\n\nخذ استراحة خفيفة 15 دقيقة واشرب ماء وريح عينيك، وكي ترتاح نكملو مع بعض بهدوء. ✨`;
-    } else if (!replyText && isGratitudeOrShortAck) {
-      replyText =
-        effectiveTone === 'simplified_fusha'
-          ? `على الرحب والسعة يا صديقي العزيز! 🌟 أنا هنا دائماً لمساندتك؛ متى احتجت لأي شرح، ملخص، أو تمرين أخبرني فوراً.`
-          : `العفو يا صديقي العزيز، ربي يوفقك ويسهلك أمورك! 🌟 راني ديما هنا معاك، وقت ما تحتاج أي درس أو تمرين قولي برك.`;
-    } else if (!replyText && isGreetingOrHowAreYou) {
-      replyText =
-        effectiveTone === 'simplified_fusha'
-          ? `الحمد لله بخير ونعمة يا صديقي العزيز، شكراً لسؤالك الطيب! 😊 كيف تسير دراستك اليوم، وبأي درس أو سؤال تود أن نبدأ؟`
-          : `الحمد لله ربي يحفظك يا صديقي العزيز! 😊 راني حاضر معاك، قولي واشمن درس ولا سؤال راك حاب نخدموه اليوم؟`;
     }
 
     const userMsgs = validMessages.filter((m: any) => m.sender === 'user').slice(-3);
@@ -1523,6 +1532,199 @@ ${styleDirective}
       ? buildCurriculumLessonLinks(recentUserContext || lastUserMsg, academicYear, focusedTopicMsg)
       : [];
 
+    const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
+    const interactionInput = normalizeToInteractionInput(formattedContents);
+    const hydrogenAvailable = Date.now() >= hydrogenCooldownUntil;
+    const modelsToTry =
+      hydrogenAvailable && needsSearch
+        ? ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+        : ['gemini-helium', 'gemini-3.5-flash-lite'];
+    let useSearchNow = needsSearch && Date.now() >= googleSearchCooldownUntil;
+    let replyText = '';
+    let sources: Array<{ title: string; url: string }> = [];
+    let lastError: any = null;
+
+    if (wantsStream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const writeSse = (event: string, data: any) => {
+        if (!res.writableEnded) {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
+      };
+
+      for (const model of modelsToTry) {
+        const searchModes = useSearchNow ? [true, false] : [false];
+        for (const withSearch of searchModes) {
+          try {
+            const params: any = {
+              model,
+              input: interactionInput,
+              system_instruction: systemInstruction,
+              stream: true,
+              store: false,
+            };
+            if (model === 'gemini-helium') {
+              params.generation_config = { thinking_level: 'minimal' };
+            } else if (model === 'gemini-4-hydrogen') {
+              params.generation_config = { thinking_level: 'low' };
+            }
+            if (withSearch) {
+              params.tools = [{ type: 'google_search' }];
+            }
+
+            const stream: any = await withTimeout(ai.interactions.create(params), withSearch ? 16000 : 12000);
+            let emittedAny = false;
+            const seenUrlSet = new Set<string>();
+
+            for await (const event of stream) {
+              if (res.writableEnded) break;
+              if (event?.event_type === 'step.delta' && event?.delta?.type === 'text' && event?.delta?.text) {
+                emittedAny = true;
+                replyText += event.delta.text;
+                writeSse('delta', { text: event.delta.text });
+              } else if (event?.event_type === 'interaction.completed' && event?.interaction) {
+                const cites = extractInteractionCitations(event.interaction);
+                for (const c of cites) {
+                  if (!seenUrlSet.has(c.url)) {
+                    seenUrlSet.add(c.url);
+                    sources.push(c);
+                  }
+                }
+              }
+            }
+
+            if (emittedAny && replyText.trim()) break;
+          } catch (err: any) {
+            lastError = err;
+            const errMsg = String(err?.message || err);
+            const isQuota429 = err?.status === 429 || errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED');
+            const isTransient503 = err?.status === 503 || errMsg.includes('503') || errMsg.includes('UNAVAILABLE');
+            const isTimedOut = errMsg.toLowerCase().includes('timed out');
+
+            if (model === 'gemini-4-hydrogen' && (isQuota429 || isTransient503 || isTimedOut)) {
+              hydrogenCooldownUntil = Date.now() + (isQuota429 ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS);
+            }
+            if (withSearch && (isQuota429 || isTransient503 || isTimedOut)) {
+              googleSearchCooldownUntil = Date.now() + (isQuota429 ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS);
+              useSearchNow = false;
+            }
+            if (replyText.trim()) break;
+          }
+        }
+        if (replyText.trim()) break;
+      }
+
+      if (!replyText.trim() && isStudentFatiguedOrStressed) {
+        replyText =
+          effectiveTone === 'simplified_fusha'
+            ? `سلامتك وألف سلامة من التعب يا صديقي العزيز! 🤍\n\nخذ استراحة قصيرة لمدة 15 دقيقة بعيداً عن الشاشات، ثم نكمل معاً بهدوء.`
+            : `سلامتك من التعب يا صديقي العزيز، ربي يقويك! 🤍\n\nخذ استراحة خفيفة 15 دقيقة واشرب ماء، وكي ترتاح نكملو بهدوء.`;
+        writeSse('delta', { text: replyText });
+      } else if (!replyText.trim() && isGratitudeOrShortAck) {
+        replyText =
+          effectiveTone === 'simplified_fusha'
+            ? `على الرحب والسعة يا صديقي العزيز! 🌟 متى احتجت لأي شرح أو تمرين أخبرني فوراً.`
+            : `العفو يا صديقي العزيز، ربي يوفقك! 🌟 وقت ما تحتاج أي درس ولا تمرين قولي برك.`;
+        writeSse('delta', { text: replyText });
+      } else if (!replyText.trim() && isGreetingOrHowAreYou) {
+        replyText =
+          effectiveTone === 'simplified_fusha'
+            ? `الحمد لله بخير يا صديقي العزيز! 😊 بأي درس أو سؤال تود أن نبدأ اليوم؟`
+            : `الحمد لله ربي يحفظك يا صديقي العزيز! 😊 واشمن درس ولا سؤال راك حاب نخدموه اليوم؟`;
+        writeSse('delta', { text: replyText });
+      }
+
+      const searchActive = Date.now() >= googleSearchCooldownUntil;
+      if (!replyText.trim()) {
+        const rawMsg = String(lastError?.message || '');
+        const is429 = lastError?.status === 429 || rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED');
+        writeSse('error', {
+          error: is429
+            ? 'تم بلوغ الحد المؤقت لطلبات الذكاء الاصطناعي (Quota 429). يرجى الانتظار قليلاً ثم إعادة المحاولة.'
+            : 'تعذر الحصول على إجابة حالياً. يرجى إعادة المحاولة.',
+          lessonLinks,
+          searchActive,
+        });
+      } else {
+        writeSse('done', {
+          reply: replyText.trim(),
+          sources,
+          lessonLinks,
+          searchActive,
+        });
+      }
+      res.end();
+      return;
+    }
+
+    // Non-streaming JSON path
+    for (const model of modelsToTry) {
+      const searchModes = useSearchNow ? [true, false] : [false];
+      for (const withSearch of searchModes) {
+        try {
+          const params: any = {
+            model,
+            input: interactionInput,
+            system_instruction: systemInstruction,
+            store: false,
+          };
+          if (model === 'gemini-helium') {
+            params.generation_config = { thinking_level: 'minimal' };
+          } else if (model === 'gemini-4-hydrogen') {
+            params.generation_config = { thinking_level: 'low' };
+          }
+          if (withSearch) {
+            params.tools = [{ type: 'google_search' }];
+          }
+
+          const interaction: any = await withTimeout(ai.interactions.create(params), withSearch ? 16000 : 12000);
+          if (interaction?.output_text && String(interaction.output_text).trim()) {
+            replyText = String(interaction.output_text).trim();
+            sources = extractInteractionCitations(interaction);
+            break;
+          }
+        } catch (err: any) {
+          lastError = err;
+          const errMsg = String(err?.message || err);
+          const isQuota429 = err?.status === 429 || errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED');
+          const isTransient503 = err?.status === 503 || errMsg.includes('503') || errMsg.includes('UNAVAILABLE');
+          const isTimedOut = errMsg.toLowerCase().includes('timed out');
+
+          if (model === 'gemini-4-hydrogen' && (isQuota429 || isTransient503 || isTimedOut)) {
+            hydrogenCooldownUntil = Date.now() + (isQuota429 ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS);
+          }
+          if (withSearch && (isQuota429 || isTransient503 || isTimedOut)) {
+            googleSearchCooldownUntil = Date.now() + (isQuota429 ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS);
+            useSearchNow = false;
+            break;
+          }
+        }
+      }
+      if (replyText) break;
+    }
+
+    if (!replyText && isStudentFatiguedOrStressed) {
+      replyText =
+        effectiveTone === 'simplified_fusha'
+          ? `سلامتك وألف سلامة من التعب يا صديقي العزيز! 🤍\n\nخذ استراحة قصيرة لمدة 15 دقيقة بعيداً عن الشاشات، ثم نكمل معاً بهدوء.`
+          : `سلامتك من التعب يا صديقي العزيز، ربي يقويك! 🤍\n\nخذ استراحة خفيفة 15 دقيقة واشرب ماء، وكي ترتاح نكملو بهدوء.`;
+    } else if (!replyText && isGratitudeOrShortAck) {
+      replyText =
+        effectiveTone === 'simplified_fusha'
+          ? `على الرحب والسعة يا صديقي العزيز! 🌟 متى احتجت لأي شرح أو تمرين أخبرني فوراً.`
+          : `العفو يا صديقي العزيز، ربي يوفقك! 🌟 وقت ما تحتاج أي درس ولا تمرين قولي برك.`;
+    } else if (!replyText && isGreetingOrHowAreYou) {
+      replyText =
+        effectiveTone === 'simplified_fusha'
+          ? `الحمد لله بخير يا صديقي العزيز! 😊 بأي درس أو سؤال تود أن نبدأ اليوم؟`
+          : `الحمد لله ربي يحفظك يا صديقي العزيز! 😊 واشمن درس ولا سؤال راك حاب نخدموه اليوم؟`;
+    }
+
     const searchActive = Date.now() >= googleSearchCooldownUntil;
 
     if (!replyText) {
@@ -1535,17 +1737,15 @@ ${styleDirective}
           : rawMsg.toLowerCase().includes('timed out')
           ? 504
           : 502;
-      const friendlyError =
-        status === 429
-          ? 'تم بلوغ الحد المؤقت لطلبات الذكاء الاصطناعي على الخادم (Quota 429). يرجى الانتظار قليلاً ثم إعادة المحاولة.'
-          : status === 503
-          ? 'خادم الذكاء الاصطناعي يشهد ضغطاً مؤقتاً حالياً (503). يرجى إعادة المحاولة بعد ثوانٍ.'
-          : status === 504
-          ? 'استغرق الخادم وقتاً أطول من المعتاد للبحث والرد. يرجى إعادة المحاولة.'
-          : 'تعذر الحصول على إجابة من خادم الذكاء الاصطناعي حالياً. يرجى المحاولة مرة أخرى.';
-
       return res.status(status).json({
-        error: friendlyError,
+        error:
+          status === 429
+            ? 'تم بلوغ الحد المؤقت لطلبات الذكاء الاصطناعي على الخادم (Quota 429). يرجى الانتظار قليلاً ثم إعادة المحاولة.'
+            : status === 503
+            ? 'خادم الذكاء الاصطناعي يشهد ضغطاً مؤقتاً حالياً (503). يرجى إعادة المحاولة بعد ثوانٍ.'
+            : status === 504
+            ? 'استغرق الخادم وقتاً أطول من المعتاد للبحث والرد. يرجى إعادة المحاولة.'
+            : 'تعذر الحصول على إجابة من خادم الذكاء الاصطناعي حالياً. يرجى المحاولة مرة أخرى.',
         code: status === 429 ? 'QUOTA_EXHAUSTED' : 'AI_UNAVAILABLE',
         lessonLinks,
         searchActive,
@@ -1570,28 +1770,6 @@ ${styleDirective}
         status === 429
           ? 'تم بلوغ الحد المؤقت لطلبات الذكاء الاصطناعي (Quota 429). يرجى الانتظار قليلاً ثم إعادة المحاولة.'
           : 'حدث خطأ أثناء الاتصال بخدمة الذكاء الاصطناعي. يرجى إعادة المحاولة.',
-    });
-  }
-});
-
-// 7. Proactive Companion Nudge API (الذكاء الاصطناعي يبادر بالاتصال وإرسال الإشعارات)
-app.post('/api/ai/companion-nudge', async (req: Request, res: Response) => {
-  try {
-    const { stream, academicYear, studentName, triggerType } = req.body;
-
-    const prompt = `اكتب إشعاراً أو رسالة تفقد تشجيعية وعفوية وسريعة (جملة أو جملتين فقط) من "الرفيق الدراسي الذكي" إلى صديقه الطالب ${studentName ? `"${studentName}"` : ''} في سنة "${academicYear || '3 ثانوي بكالوريا'}" وشعبة "${stream || 'علوم تجريبية'}".
-تكلم مثل الشباب الجزائري بحب وحماس وعفوية (مثلاً: "واش راك يا بطل؟ حبيت برك نتفقدك، درت جلسة بومودورو اليوم ولا مازال؟ الباك راهو يستنى فينا نكوروها!" أو تعليق شبابي مشجع).
-تكلم بعفوية وأخوة دافئة وتشجيع حقيقي!`;
-
-    const nudgeText = await callGemini(
-      prompt,
-      'أنت الرفيق الدراسي الذكي وشاب جزائري ودود ومخلص، تبادر بإرسال إشعار تفقد وتشجيع حقيقي لصديقك على هاتفه.'
-    );
-
-    res.json({ message: nudgeText });
-  } catch (error: any) {
-    res.json({
-      message: 'واش راك يا بطل! حبيت نتفقدك برك: هيا نخدمو جلسة بومودورو 25 دقيقة تركيز خفيف، الباك راهو قريب وراك قادر عليها ونص!',
     });
   }
 });
@@ -1689,26 +1867,83 @@ app.post('/api/ai/teacher-chat', async (req: Request, res: Response) => {
   }
 });
 
-// 8. Generate Teacher Nudge Notification
-app.post('/api/ai/teacher-nudge', async (req: Request, res: Response) => {
-  try {
-    const { teacherName, subject, stream, academicYear, studentName } = req.body;
-
-    const prompt = `اكتب رسالة تفقد وتشجيع حية ومؤثرة جداً ومفعمة بالحب والحنان (جملتين أو 3 جمل فقط) كأنك "${teacherName || 'أستاذك'}" الحقيقي جالس تتفقد تلميذك ${studentName ? `"${studentName}"` : ''} في سنة "${academicYear || '3 ثانوي بكالوريا'}" وشعبة "${stream || 'علوم تجريبية'}".
-تكلم بنبرتك الأصلية المحبوبة وروحك الحية، شجعه على البدء بجلسة تركيز صغيرة 25 دقيقة الآن.
-تكلم بدفء وحماس وتشجيع صادق!`;
-
-    const nudgeText = await callGemini(prompt, 'أنت تكتب رسالة إنسانية مفعمة بالدفء والروح كأنك المعلم الحقيقي يبعث رسالة واتساب حية لتلميذه.');
-    res.json({ message: nudgeText });
-  } catch (error: any) {
-    res.json({ message: `سلام عليكم يا بطل! الأستاذ ${req.body.teacherName || 'نور الدين'} يتفقدك: هيا يا بني، انفض الغبار على كراسك واستعن بالله في 25 دقيقة تركيز، البكالوريا قريبة والعلامة الكاملة بانتظارك!` });
-  }
-});
-
-// Per-model cooldown for Gemini TTS quota limits
+// Per-model cooldown & lightweight LRU audio cache for Gemini TTS
 const ttsModelCooldownUntil = new Map<string, number>();
+const ttsAudioCache = new Map<
+  string,
+  { audioBase64: string; mimeType: string; voice: string; cachedAt: number }
+>();
+const TTS_CACHE_MAX_ENTRIES = 60;
+const TTS_CACHE_TTL_MS = 20 * 60 * 1000;
 
-// 9. AI Voice Generation (Algerian Teacher & Companion Speech)
+function getCachedTtsAudio(key: string) {
+  const entry = ttsAudioCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt >= TTS_CACHE_TTL_MS) {
+    ttsAudioCache.delete(key);
+    return null;
+  }
+  ttsAudioCache.delete(key);
+  ttsAudioCache.set(key, entry);
+  return entry;
+}
+
+function setCachedTtsAudio(
+  key: string,
+  val: { audioBase64: string; mimeType: string; voice: string }
+) {
+  if (ttsAudioCache.size >= TTS_CACHE_MAX_ENTRIES) {
+    const oldestKey = ttsAudioCache.keys().next().value;
+    if (oldestKey) ttsAudioCache.delete(oldestKey);
+  }
+  ttsAudioCache.set(key, { ...val, cachedAt: Date.now() });
+}
+
+function ensureWavFormat(base64Data: string, rawMimeType: string): { base64: string; mimeType: string } {
+  const mimeType = rawMimeType || 'audio/wav';
+  if (!/pcm|audio\/l16/i.test(mimeType)) {
+    return { base64: base64Data, mimeType };
+  }
+  try {
+    const rateMatch = mimeType.match(/rate=(\d+)/i);
+    const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+    const pcmBytes = Buffer.from(base64Data, 'base64');
+    const alreadyWav =
+      pcmBytes.length >= 12 &&
+      pcmBytes.toString('ascii', 0, 4) === 'RIFF' &&
+      pcmBytes.toString('ascii', 8, 12) === 'WAVE';
+    if (alreadyWav) {
+      return { base64: base64Data, mimeType: 'audio/wav' };
+    }
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+    const blockAlign = numChannels * (bitsPerSample / 8);
+    const wavHeader = Buffer.alloc(44);
+    wavHeader.write('RIFF', 0);
+    wavHeader.writeUInt32LE(36 + pcmBytes.length, 4);
+    wavHeader.write('WAVE', 8);
+    wavHeader.write('fmt ', 12);
+    wavHeader.writeUInt32LE(16, 16);
+    wavHeader.writeUInt16LE(1, 20);
+    wavHeader.writeUInt16LE(numChannels, 22);
+    wavHeader.writeUInt32LE(sampleRate, 24);
+    wavHeader.writeUInt32LE(byteRate, 28);
+    wavHeader.writeUInt16LE(blockAlign, 32);
+    wavHeader.writeUInt16LE(bitsPerSample, 34);
+    wavHeader.write('data', 36);
+    wavHeader.writeUInt32LE(pcmBytes.length, 40);
+    return {
+      base64: Buffer.concat([wavHeader, pcmBytes]).toString('base64'),
+      mimeType: 'audio/wav',
+    };
+  } catch (wavErr) {
+    console.warn('[TTS Service] Failed to wrap PCM in WAV header:', wavErr);
+    return { base64: base64Data, mimeType };
+  }
+}
+
+// 9. AI Voice Generation (Algerian Teacher & Companion Speech via v1beta Interactions API)
 app.post('/api/ai/tts', async (req: Request, res: Response) => {
   try {
     const { text, voice = 'teacher' } = req.body;
@@ -1716,17 +1951,29 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Text is required' });
     }
 
-    // Clean text and take up to 1500 characters for rich explanation narrations
+    // Clean markdown, URLs, LaTeX commands, emojis, and cramped punctuation for crisp Arabic TTS
     const cleanText = text
       .replace(/https?:\/\/\S+/g, '')
       .replace(/```[\s\S]*?```/g, '')
-      .replace(/[*#_`]/g, ' ')
+      .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 على $2')
+      .replace(/\\sqrt\{([^{}]+)\}/g, 'جذر $1')
+      .replace(/\\infty/g, 'ما لا نهاية')
+      .replace(/\\pi/g, 'بي')
+      .replace(/\\times|\\cdot/g, ' في ')
+      .replace(/\\pm/g, ' زائد أو ناقص ')
+      .replace(/\\leq?/g, ' أصغر أو يساوي ')
+      .replace(/\\geq?/g, ' أكبر أو يساوي ')
+      .replace(/\\neq/g, ' لا يساوي ')
+      .replace(/\\rightarrow|\\to/g, ' يؤول إلى ')
+      .replace(/\$\$?/g, ' ')
+      .replace(/[*#_`\\]/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
       .replace(/(?:أنا\s+لست\s+روبوت[اً]?|أنا\s+لست\s+بروبوت|أنا\s+رجل\s+أصيل|أنا\s+إنسان\s+حقيقي|أنا\s+لست\s+آلة|أنا\s+لست\s+ذكاء[اً]?\s+اصطناعياً)[،.\s-]*/gi, '')
-      .replace(/^(?:أنا\s+لست\s+روبوت|أنا\s+رجل\s+أصيل)[^.،\n]*[.،\n]?/gi, '')
       .replace(/([()[\]{}«»"“”])/g, ' ')
+      .replace(/(\d+)\s*\/\s*(\d+)/g, '$1 على $2')
+      .replace(/\//g, ' أو ')
       .replace(/([،؛:!?])([^\s])/g, '$1 $2')
       .replace(/([^\s])([،؛:!?])/g, '$1 $2')
-      .replace(/\//g, ' أو ')
       .replace(/\s+/g, ' ')
       .slice(0, 1500)
       .trim();
@@ -1735,46 +1982,49 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
       return res.json({ fallbackToWebSpeech: true });
     }
 
-    // Voice mapping:
-    // 'teacher' or 'original' -> 'Puck' (the original clear, natural, highly-intelligible teacher voice)
-    // 'charon' -> 'Charon' (deep authoritative voice)
-    // 'teacher_energetic' or 'fenrir' -> 'Fenrir' (dynamic male teacher)
-    // 'companion' -> 'Puck' (youthful companion)
-    // 'teacher_female' or 'kore' -> 'Kore' (caring female teacher)
-    let prebuiltVoiceName = 'Puck';
-    let styleInstruction = 'Clear, natural, warm Algerian secondary teacher explaining baccalaureate lessons with distinct words, gentle pauses, and encouraging pedagogical tone';
+    let prebuiltVoiceName = 'Charon';
+    let styleInstruction =
+      'Speak as a real, warm, beloved Algerian secondary school teacher speaking directly to his baccalaureate student in a calm classroom. Expressive, completely human, non-robotic tone with natural warmth, subtle breaths between ideas, clear Arabic and Algerian Darja pronunciation, gentle emphasis on key concepts, and relaxed understandable pacing — never flat, rushed, or mechanical.';
 
     if (voice === 'charon' || voice === 'teacher_grave') {
       prebuiltVoiceName = 'Charon';
-      styleInstruction = 'Deep, authoritative Algerian secondary teacher explaining baccalaureate lessons with gravity and clarity';
+      styleInstruction =
+        'Deep, warm, dignified Algerian professor speaking naturally and calmly to a student, like a caring mentor explaining laws and equations step by step. Completely human, non-robotic, measured pacing with natural pauses and clear Arabic pronunciation.';
     } else if (voice === 'companion' || voice === 'youth') {
       prebuiltVoiceName = 'Puck';
-      styleInstruction = 'Youthful, friendly Algerian companion reviewing baccalaureate with warmth and clear pauses';
+      styleInstruction =
+        'Friendly, warm, natural young Algerian study buddy encouraging his friend casually and sincerely. Human, expressive, non-robotic tone with lively rhythm and clear Algerian Arabic pronunciation.';
     } else if (voice === 'teacher_energetic' || voice === 'fenrir') {
       prebuiltVoiceName = 'Fenrir';
-      styleInstruction = 'Energetic, motivational Algerian male teacher inspiring students with distinct pronunciation';
+      styleInstruction =
+        'Energetic, warm, inspiring Algerian male teacher motivating baccalaureate students like a passionate mentor. Completely human, expressive, non-robotic tone with crisp enthusiastic Arabic pronunciation and natural pauses.';
     } else if (voice === 'teacher_female' || voice === 'female' || voice === 'kore') {
       prebuiltVoiceName = 'Kore';
-      styleInstruction = 'Caring Algerian female secondary teacher explaining baccalaureate methodology with gentle, clear pauses';
+      styleInstruction =
+        'Warm, caring, articulate Algerian female secondary school teacher explaining lessons gently and clearly. Completely human, expressive, non-robotic tone with soothing natural cadence and crisp Arabic pronunciation.';
     }
 
     if (!apiKey) {
       return res.json({ fallbackToWebSpeech: true });
     }
 
+    const cacheKey = `v2-flash:${voice}:${prebuiltVoiceName}:${cleanText}`;
+    const cached = getCachedTtsAudio(cacheKey);
+    if (cached) {
+      return res.json({
+        audioBase64: cached.audioBase64,
+        mimeType: cached.mimeType,
+        voice: cached.voice,
+        cached: true,
+      });
+    }
+
     try {
-      let response: any = null;
-      let audioPart: any = null;
-
-      // Model cascade: try gemini-3.8-flash-lite-tts first (low-latency high-throughput default), then gemini-3.8-flash-tts
-      const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+      let audioData: { data: string; mime_type?: string } | null = null;
+      // Prefer flagship gemini-3.8-flash-tts for rich human, non-robotic teacher voice persona;
+      // fall back automatically to gemini-3.8-flash-lite-tts only on quota or transient load.
+      const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
       let quotaExceeded = false;
-
-      const extractAudioPart = (resp: any) => {
-        const parts = resp?.candidates?.[0]?.content?.parts;
-        if (!Array.isArray(parts)) return null;
-        return parts.find((p: any) => p?.inlineData?.data) || null;
-      };
 
       for (const ttsModel of ttsModels) {
         const cooldownUntil = ttsModelCooldownUntil.get(ttsModel) || 0;
@@ -1783,39 +2033,45 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
           continue;
         }
 
-        const attemptBodies: any[] = [
-          {
-            text: cleanText,
-            speechMetadata: {
-              style: styleInstruction,
+        const attemptInputs: any[] = [
+          [
+            {
+              type: 'text',
+              text: cleanText,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: styleInstruction,
+                },
+              ],
             },
-          },
-          {
-            text: cleanText,
-          },
+          ],
+          cleanText,
         ];
 
-        for (const partObj of attemptBodies) {
+        const timeoutMs = ttsModel === 'gemini-3.8-flash-tts' ? 20000 : 15000;
+
+        for (const inputPayload of attemptInputs) {
           try {
-            response = await withTimeout(
-              aiTts.models.generateContent({
+            const interaction: any = await withTimeout(
+              aiTts.interactions.create({
                 model: ttsModel,
-                contents: [{ role: 'user', parts: [partObj] }],
-                config: {
-                  responseModalities: ['AUDIO'],
-                  speechConfig: {
-                    voiceConfig: {
-                      prebuiltVoiceConfig: {
-                        voiceName: prebuiltVoiceName,
-                      },
+                input: inputPayload,
+                response_format: { type: 'audio' },
+                generation_config: {
+                  speech_config: [
+                    {
+                      voice: prebuiltVoiceName,
                     },
-                  },
+                  ],
                 },
-              }),
-              18000
+                store: false,
+              } as any),
+              timeoutMs
             );
-            audioPart = extractAudioPart(response);
-            if (audioPart) {
+
+            if (interaction?.output_audio?.data) {
+              audioData = interaction.output_audio;
               break;
             }
           } catch (modelAttemptErr: any) {
@@ -1838,7 +2094,9 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
               if (delaySecMatch && delaySecMatch[1]) {
                 retryMs = Math.ceil(parseFloat(delaySecMatch[1]) * 1000);
               } else {
-                const humanMatch = errString.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+                const humanMatch = errString.match(
+                  /retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i
+                );
                 if (humanMatch) {
                   const hours = parseInt(humanMatch[1] || '0', 10);
                   const minutes = parseInt(humanMatch[2] || '0', 10);
@@ -1848,11 +2106,15 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
                 }
               }
               ttsModelCooldownUntil.set(ttsModel, Date.now() + retryMs);
-              console.log(`[TTS Service] Quota reached on ${ttsModel}. Cooling down model for ${Math.round(retryMs / 60000)}m.`);
+              console.log(
+                `[TTS Service] Quota reached on ${ttsModel}. Cooling down model for ${Math.round(
+                  retryMs / 60000
+                )}m.`
+              );
               break;
             } else if (isOverloadedOrTimeout) {
               ttsModelCooldownUntil.set(ttsModel, Date.now() + 10 * 1000);
-              console.warn(`[TTS Service] ${ttsModel} under load/timeout, fast failover to Web Speech.`);
+              console.warn(`[TTS Service] ${ttsModel} under load/timeout, fast failover.`);
               break;
             } else {
               console.warn(`[TTS Service] TTS attempt with ${ttsModel} error:`, errString);
@@ -1860,22 +2122,22 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
           }
         }
 
-        if (audioPart) {
+        if (audioData?.data) {
           break;
         }
       }
 
-      if (!audioPart?.inlineData?.data) {
+      if (!audioData?.data) {
         return res.json({ fallbackToWebSpeech: true, quotaExceeded });
       }
 
-      const inlineData = audioPart.inlineData;
+      const wrapped = ensureWavFormat(audioData.data, audioData.mime_type || 'audio/wav');
       const payload = {
-        audioBase64: inlineData.data,
-        mimeType: inlineData.mimeType || 'audio/wav',
+        audioBase64: wrapped.base64,
+        mimeType: wrapped.mimeType,
         voice: prebuiltVoiceName,
       };
-
+      setCachedTtsAudio(cacheKey, payload);
       return res.json(payload);
     } catch (modelErr: any) {
       console.warn('Gemini TTS model error (fallback):', modelErr?.message || modelErr);
@@ -1888,7 +2150,20 @@ app.post('/api/ai/tts', async (req: Request, res: Response) => {
   }
 });
 
-// 8. Speech-to-Text Audio Transcription API using gemini-3.5-transcribe
+// 8. Speech-to-Text Audio Transcription API using gemini-3.5-transcribe (v1beta Interactions API)
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/mp3',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/aac',
+  'audio/flac',
+]);
+
 app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
   try {
     const { audioBase64, mimeType = 'audio/webm' } = req.body;
@@ -1904,29 +2179,29 @@ app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
     const rawData = audioBase64.includes('base64,')
       ? audioBase64.split('base64,')[1]
       : audioBase64;
-    const cleanMime = mimeType.split(';')[0].trim() || 'audio/webm';
+    const requestedMime = String(mimeType).split(';')[0].trim().toLowerCase();
+    const cleanMime = ALLOWED_AUDIO_MIME_TYPES.has(requestedMime) ? requestedMime : 'audio/webm';
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                data: rawData,
-                mimeType: cleanMime,
-              },
-            },
-            {
-              text: 'أنت مساعد نسخ صوتي ذكي للطلبة في الجزائر. استمع للتسجيل الصوتي بدقة وقم بتفريغه وتحويله إلى نص مكتوب باللغة العربية (سواء كانت فصحى أو دارجة جزائرية أو مصطلحات علمية فيزيائية ورياضية). اكتب النص المفرغ فقط كلمة بكلمة دون أي مقدمة أو تعليق إضافي.',
-            },
-          ],
-        },
-      ],
-    });
+    const interaction = await withTimeout(
+      aiTts.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: rawData,
+            mime_type: cleanMime,
+          },
+          {
+            type: 'text',
+            text: 'أنت مساعد نسخ صوتي ذكي للطلبة في الجزائر. استمع للتسجيل الصوتي بدقة وقم بتفريغه وتحويله إلى نص مكتوب باللغة العربية (سواء كانت فصحى أو دارجة جزائرية أو مصطلحات علمية فيزيائية ورياضية). اكتب النص المفرغ فقط كلمة بكلمة دون أي مقدمة أو تعليق إضافي.',
+          },
+        ],
+        store: false,
+      } as any),
+      20000
+    );
 
-    const text = response.text?.trim() || '';
+    const text = interaction.output_text?.trim() || '';
     res.json({ text });
   } catch (err: any) {
     console.error('Error in /api/ai/transcribe:', err);
@@ -1936,17 +2211,21 @@ app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
 
 // 9.5 Live Verified Official Ministry of National Education News (Google Search Grounding - ZERO Fake News)
 const KNOWN_NEWS_ACADEMIC_YEARS = new Set(['3as_bac', '2as', '1as', '4am_bem', 'bac']);
-const OFFICIAL_NEWS_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const OFFICIAL_NEWS_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for verified items
+const OFFICIAL_NEWS_EMPTY_TTL_MS = 10 * 60 * 1000; // 10 minutes for empty results
 const OFFICIAL_NEWS_CACHE_MAX_ENTRIES = 5;
+const OFFICIAL_NEWS_TIMEOUT_COOLDOWN_MS = 60 * 1000; // 60 seconds after a search timeout
+let officialNewsTimeoutCooldownUntil = 0;
+const officialNewsInFlight = new Map<string, Promise<Record<string, any>>>();
 const officialNewsCache = new Map<
   string,
-  { payload: Record<string, any>; cachedAt: number }
+  { payload: Record<string, any>; cachedAt: number; ttlMs: number }
 >();
 
 function getFreshOfficialNewsCache(yearKey: string): Record<string, any> | null {
   const entry = officialNewsCache.get(yearKey);
   if (!entry) return null;
-  if (Date.now() - entry.cachedAt >= OFFICIAL_NEWS_CACHE_TTL_MS) {
+  if (Date.now() - entry.cachedAt >= entry.ttlMs) {
     return null;
   }
   // Refresh LRU order
@@ -1955,7 +2234,11 @@ function getFreshOfficialNewsCache(yearKey: string): Record<string, any> | null 
   return entry.payload;
 }
 
-function setOfficialNewsCache(yearKey: string, payload: Record<string, any>) {
+function setOfficialNewsCache(
+  yearKey: string,
+  payload: Record<string, any>,
+  ttlMs: number = OFFICIAL_NEWS_CACHE_TTL_MS
+) {
   if (officialNewsCache.has(yearKey)) {
     officialNewsCache.delete(yearKey);
   } else if (officialNewsCache.size >= OFFICIAL_NEWS_CACHE_MAX_ENTRIES) {
@@ -1964,7 +2247,7 @@ function setOfficialNewsCache(yearKey: string, payload: Record<string, any>) {
       officialNewsCache.delete(oldestKey);
     }
   }
-  officialNewsCache.set(yearKey, { payload, cachedAt: Date.now() });
+  officialNewsCache.set(yearKey, { payload, cachedAt: Date.now(), ttlMs });
 }
 
 app.post('/api/news/official-ministry', async (req: Request, res: Response) => {
@@ -1974,13 +2257,61 @@ app.post('/api/news/official-ministry', async (req: Request, res: Response) => {
       ? rawAcademicYear
       : 'bac';
 
-  // Return cached response within 6-hour window without calling Gemini
+  // Return cached response within TTL without calling Gemini
   const freshCached = getFreshOfficialNewsCache(safeAcademicYear);
   if (freshCached) {
     return res.json(freshCached);
   }
 
-  try {
+  // Respect cooldowns cleanly without spamming slow/quota-limited upstream search
+  if (Date.now() < googleSearchCooldownUntil) {
+    const staleCached = officialNewsCache.get(safeAcademicYear);
+    if (staleCached) {
+      return res.json(staleCached.payload);
+    }
+    return res.status(429).json({
+      verified: false,
+      error:
+        'تم بلوغ الحد المؤقت لطلبات البحث التلقائي عن الأخبار (Quota 429). لا نعرض أي أخبار غير مؤكدة؛ يمكنك التحقق مباشرة من البوابات الرسمية لوزارة التربية والديوان الوطني أدناه.',
+    });
+  }
+
+  if (Date.now() < officialNewsTimeoutCooldownUntil) {
+    const staleCached = officialNewsCache.get(safeAcademicYear);
+    if (staleCached) {
+      return res.json(staleCached.payload);
+    }
+    return res.json({
+      verified: false,
+      timedOut: true,
+      checkedAt: new Date().toISOString(),
+      items: [],
+      evidenceUrls: [],
+      message:
+        'خدمة البحث المباشر في المواقع الرسمية بطيئة حالياً. انتظر لحظة ثم أعد المحاولة، أو راجع البوابات الرسمية بالأسفل مباشرةً.',
+    });
+  }
+
+  // Deduplicate concurrent requests for the same academic year
+  const existingJob = officialNewsInFlight.get(safeAcademicYear);
+  if (existingJob) {
+    try {
+      const payload = await existingJob;
+      return res.json(payload);
+    } catch {
+      return res.json({
+        verified: false,
+        timedOut: true,
+        checkedAt: new Date().toISOString(),
+        items: [],
+        evidenceUrls: [],
+        message:
+          'استغرق البحث المباشر وقتاً أطول من المعتاد حالياً. يرجى استخدام روابط البوابات الرسمية أدناه أو المحاولة لاحقاً.',
+      });
+    }
+  }
+
+  const runNewsLookup = async (): Promise<Record<string, any>> => {
     const yearLabel =
       safeAcademicYear === '4am_bem'
         ? 'شهادة التعليم المتوسط BEM'
@@ -1990,88 +2321,78 @@ app.post('/api/news/official-ministry', async (req: Request, res: Response) => {
 
     const todayIso = new Date().toISOString().split('T')[0];
 
-    const prompt = `ابحث في المصادر الجزائرية الرسمية فقط (education.gov.dz، onec.dz، bac.onec.dz، bem.onec.dz، aps.dz) عن أحدث البيانات والبلاغات الرسمية الحقيقية الصادرة عن وزارة التربية الوطنية الجزائرية والديوان الوطني للامتحانات والمسابقات بخصوص: ${yearLabel} للسنة الدراسية الحالية (تاريخ اليوم: ${todayIso}).
+    const prompt = `ابحث في المصادر الجزائرية الرسمية (education.gov.dz، onec.dz، bac.onec.dz، bem.onec.dz، aps.dz) عن أحدث 3 بلاغات رسمية حقيقية لوزارة التربية الوطنية بخصوص: ${yearLabel} (اليوم: ${todayIso}).
+لا تخترع أي خبر أو تاريخ. أرجع JSON فقط دون نص إضافي:
+{"items":[{"title":"...","summary":"ملخص قصير وموثق","publishedDate":"التاريخ أو غير محدد","sourceName":"الجهة الرسمية"}]}
+وإن لم توجد أخبار حديثة مؤكدة أرجع: {"items":[]}.`;
 
-الشروط الصارمة للغاية:
-1. يُمنع منعاً باتاً اختراع أي تاريخ أو إشاعة أو معلومة غير موجودة حرفياً في نتائج البحث الحالية.
-2. أدرج فقط البلاغات أو الأخبار المؤكدة بمصدر رسمي وتاريخ واضح.
-3. أعد النتيجة بصيغة JSON صالحة فقط بدون أي نص إضافي خارج JSON وفق البنية التالية:
-{
-  "items": [
-    {
-      "title": "عنوان الخبر الرسمي الدقيق",
-      "summary": "ملخص دقيق وموثق مما ورد في البيان الرسمي فقط بدون مبالغة أو زيادة",
-      "publishedDate": "التاريخ كما ورد في المصدر الرسمي أو غير محدد",
-      "sourceName": "اسم الجهة الرسمية أو الوسيلة الإعلامية الرسمية مثل وزارة التربية الوطنية أو الديوان الوطني ONEC أو وكالة الأنباء الجزائرية"
-    }
-  ]
-}
-إذا لم تجد أخباراً رسمية حديثة وموثقة في نتائج البحث، أعد: { "items": [] }.`;
-
-    if (Date.now() < googleSearchCooldownUntil) {
-      const staleCached = officialNewsCache.get(safeAcademicYear);
-      if (staleCached) {
-        return res.json(staleCached.payload);
-      }
-      return res.status(429).json({
-        verified: false,
-        error:
-          'تم بلوغ الحد المؤقت لطلبات البحث التلقائي عن الأخبار (Quota 429). لا نعرض أي أخبار غير مؤكدة؛ يمكنك التحقق مباشرة من البوابات الرسمية لوزارة التربية والديوان الوطني أدناه.',
-      });
-    }
-
-    const newsModels =
-      Date.now() < hydrogenCooldownUntil
-        ? ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
-        : ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
-    let response: any = null;
+    const newsModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+    let interaction: any = null;
     let lastNewsErr: any = null;
+    let sawTimeout = false;
 
     for (const model of newsModels) {
+      const timeoutMs = model === 'gemini-helium' ? 28000 : 18000;
       try {
-        response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents: prompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              systemInstruction:
-                'أنت مدقق أخبار رسمية صارم. مهمتك نقل البلاغات الرسمية الجزائرية الموثقة فقط من نتائج البحث المباشرة. يُمنع اختراع أي رقم أو تاريخ أو خبر لم يرد صراحةً في مصادر البحث الرسمية.',
-            },
-          }),
-          22000
-        );
-        if (response?.text) break;
+        const params: any = {
+          model,
+          input: prompt,
+          tools: [{ type: 'google_search' }],
+          system_instruction:
+            'أنت مدقق أخبار رسمية صارم. انقل فقط البلاغات الرسمية الجزائرية الموثقة من نتائج البحث المباشر بصيغة JSON مختصرة ودقيقة دون أي اختراع.',
+          store: false,
+        };
+        if (model === 'gemini-helium') {
+          params.generation_config = { thinking_level: 'minimal' };
+        }
+        interaction = await withTimeout(ai.interactions.create(params), timeoutMs);
+        if (interaction?.output_text) break;
       } catch (newsErr: any) {
         lastNewsErr = newsErr;
         const msg = String(newsErr?.message || newsErr);
         const isQuota429 = newsErr?.status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+        const isTimedOut = msg.toLowerCase().includes('timed out');
+
         if (isQuota429) {
           console.info(`Official news model ${model} hit quota 429; cooling down search.`);
           googleSearchCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
-          if (model === 'gemini-4-hydrogen') {
-            hydrogenCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
-          }
           break;
         }
-        if (model === 'gemini-4-hydrogen') {
-          hydrogenCooldownUntil = Date.now() + TRANSIENT_COOLDOWN_MS;
+        if (isTimedOut) {
+          sawTimeout = true;
+          officialNewsTimeoutCooldownUntil = Date.now() + OFFICIAL_NEWS_TIMEOUT_COOLDOWN_MS;
+          console.warn(`Official news model ${model} timed out after ${timeoutMs}ms; stopping search chain.`);
+          break;
         }
+        console.warn(`Official news model ${model} failed, trying fallback:`, msg);
       }
     }
 
-    if (!response) {
+    if (!interaction) {
+      if (sawTimeout) {
+        const staleCached = officialNewsCache.get(safeAcademicYear);
+        if (staleCached) return staleCached.payload;
+        return {
+          verified: false,
+          timedOut: true,
+          checkedAt: new Date().toISOString(),
+          items: [],
+          evidenceUrls: [],
+          message:
+            'استغرق البحث المباشر عن البلاغات الرسمية وقتاً أطول من المعتاد حالياً. لم نعرض أي أخبار غير مؤكدة — يمكنك التحقق مباشرة من البوابات الرسمية أدناه أو المحاولة بعد دقيقة.',
+        };
+      }
       throw lastNewsErr || new Error('تعذر الاتصال بخدمة البحث المباشر عن البلاغات الرسمية حالياً.');
     }
 
-    const rawText = (response.text || '').trim();
-    const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const rawText = String(interaction.output_text || '').trim();
+    const citations = extractInteractionCitations(interaction);
     const evidenceUrls: Array<{ title: string; url: string }> = [];
     const seenUrls = new Set<string>();
 
-    for (const chunk of rawChunks) {
-      const uri = chunk?.web?.uri;
-      const title = chunk?.web?.title;
+    for (const c of citations) {
+      const uri = c?.url;
+      const title = c?.title;
       if (uri && typeof uri === 'string' && uri.startsWith('http') && !seenUrls.has(uri)) {
         seenUrls.add(uri);
         evidenceUrls.push({
@@ -2117,8 +2438,8 @@ app.post('/api/news/official-ministry', async (req: Request, res: Response) => {
         message:
           'لم يتم العثور على بلاغات جديدة مؤكدة بروابط مصدر مباشر في البحث الحالي. يمكنك التحقق مباشرة من المواقع الرسمية لوزارة التربية الوطنية والديوان الوطني للامتحانات.',
       };
-      setOfficialNewsCache(safeAcademicYear, emptyPayload);
-      return res.json(emptyPayload);
+      setOfficialNewsCache(safeAcademicYear, emptyPayload, OFFICIAL_NEWS_EMPTY_TTL_MS);
+      return emptyPayload;
     }
 
     const verifiedItems = parsedItems.slice(0, 5).map((item, idx) => {
@@ -2139,23 +2460,54 @@ app.post('/api/news/official-ministry', async (req: Request, res: Response) => {
       items: verifiedItems,
       evidenceUrls: evidenceUrls.slice(0, 6),
     };
-    setOfficialNewsCache(safeAcademicYear, successPayload);
-    return res.json(successPayload);
+    setOfficialNewsCache(safeAcademicYear, successPayload, OFFICIAL_NEWS_CACHE_TTL_MS);
+    return successPayload;
+  };
+
+  const jobPromise = runNewsLookup().finally(() => {
+    officialNewsInFlight.delete(safeAcademicYear);
+  });
+  officialNewsInFlight.set(safeAcademicYear, jobPromise);
+
+  try {
+    const payload = await jobPromise;
+    return res.json(payload);
   } catch (err: any) {
-    console.error('Error in /api/news/official-ministry:', err);
+    const rawMsg = String(err?.message || '');
+    const isTimedOut = rawMsg.toLowerCase().includes('timed out');
+    const is429 = err?.status === 429 || rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED');
+
     const staleCached = officialNewsCache.get(safeAcademicYear);
     if (staleCached) {
       return res.json(staleCached.payload);
     }
-    const rawMsg = String(err?.message || '');
-    const status = err?.status || (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED') ? 429 : 502);
-    const friendlyError =
-      status === 429
-        ? 'تم بلوغ الحد المؤقت لطلبات البحث التلقائي عن الأخبار (Quota 429). لا نعرض أي أخبار غير مؤكدة؛ يمكنك التحقق مباشرة من البوابات الرسمية لوزارة التربية والديوان الوطني أدناه.'
-        : 'تعذر الاتصال بخدمة البحث المباشر عن البلاغات الرسمية حالياً. يرجى استخدام روابط البوابات الرسمية أدناه للتحقق المباشر.';
-    return res.status(status).json({
+
+    if (isTimedOut) {
+      console.warn('Official news lookup timed out (handled gracefully).');
+      return res.json({
+        verified: false,
+        timedOut: true,
+        checkedAt: new Date().toISOString(),
+        items: [],
+        evidenceUrls: [],
+        message:
+          'استغرق البحث المباشر عن البلاغات الرسمية وقتاً أطول من المعتاد حالياً. يمكنك التحقق مباشرة من البوابات الرسمية أدناه أو المحاولة بعد دقيقة.',
+      });
+    }
+
+    if (is429) {
+      return res.status(429).json({
+        verified: false,
+        error:
+          'تم بلوغ الحد المؤقت لطلبات البحث التلقائي عن الأخبار (Quota 429). لا نعرض أي أخبار غير مؤكدة؛ يمكنك التحقق مباشرة من البوابات الرسمية لوزارة التربية والديوان الوطني أدناه.',
+      });
+    }
+
+    console.error('Error in /api/news/official-ministry:', err);
+    return res.status(502).json({
       verified: false,
-      error: friendlyError,
+      error:
+        'تعذر الاتصال بخدمة البحث المباشر عن البلاغات الرسمية حالياً. يرجى استخدام روابط البوابات الرسمية أدناه للتحقق المباشر.',
     });
   }
 });
@@ -2247,10 +2599,9 @@ app.post('/api/db/sync-user', async (req: Request, res: Response) => {
     }
 
     const { academicYear, stream, techBranch } = req.body || {};
-    const bodyEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
     const bodyDisplayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
 
-    const effectiveEmail = req.authEmail || bodyEmail || `${uid}@student.taleb.dz`;
+    const effectiveEmail = req.authEmail || `${uid}@student.taleb.dz`;
     const effectiveDisplayName = req.authName || bodyDisplayName || 'طالب';
 
     const existingUsers = await db.select().from(users).where(eq(users.uid, uid)).limit(1);

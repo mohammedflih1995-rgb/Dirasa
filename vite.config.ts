@@ -27,6 +27,27 @@ export default defineConfig(() => {
         'firebase/firestore',
       ],
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('/firebase/')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-lucide';
+            }
+            if (id.includes('/katex/')) {
+              return 'vendor-katex';
+            }
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

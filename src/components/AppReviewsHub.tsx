@@ -19,7 +19,7 @@ import {
   Trash2,
   Check,
   AlertCircle,
-  Flag,
+  Ban,
 } from 'lucide-react';
 import {
   AppReview,
@@ -40,7 +40,7 @@ import { getStreamLabel } from '../data/streamsData';
 import { soundEngine } from '../utils/audio';
 import { auth, isGoogleAuthUser, onAuthStateChanged } from '../firebase';
 import { GoogleAuthGateCard } from './GoogleAuthGateCard';
-import { ReportBlockModal, ReportTarget } from './ReportBlockModal';
+import { BlockUserModal, BlockTarget } from './BlockUserModal';
 
 interface AppReviewsHubProps {
   account: UserAccount;
@@ -65,7 +65,7 @@ export const AppReviewsHub: React.FC<AppReviewsHubProps> = React.memo(({
   const [loading, setLoading] = useState(true);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
-  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [blockTarget, setBlockTarget] = useState<BlockTarget | null>(null);
 
   const [isGoogle, setIsGoogle] = useState<boolean>(() => isGoogleAuthUser(auth.currentUser));
 
@@ -1012,25 +1012,23 @@ export const AppReviewsHub: React.FC<AppReviewsHubProps> = React.memo(({
                         </button>
                       )}
                     </div>
-                  ) : (
+                  ) : rev.ownerUid ? (
                     <button
                       type="button"
                       onClick={() =>
-                        setReportTarget({
-                          type: 'review',
-                          id: rev.id,
+                        setBlockTarget({
                           uid: rev.ownerUid,
                           studentId: rev.studentId,
                           name: rev.authorName,
                         })
                       }
                       className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-stone-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 font-bold transition cursor-pointer"
-                      title="الإبلاغ عن هذا التقييم أو حظر الكاتب"
+                      title="حظر كاتب هذا التقييم"
                     >
-                      <Flag className="w-3.5 h-3.5" />
-                      <span>إبلاغ / حظر</span>
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>حظر</span>
                     </button>
-                  )}
+                  ) : null}
                 </div>
 
                 {/* EXPANDABLE REPLIES THREAD */}
@@ -1097,24 +1095,22 @@ export const AppReviewsHub: React.FC<AppReviewsHubProps> = React.memo(({
                                         <span>حذف</span>
                                       </button>
                                     )
-                                  ) : (
+                                  ) : reply.ownerUid ? (
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        setReportTarget({
-                                          type: 'reply',
-                                          id: `${rev.id}/${reply.id}`,
+                                        setBlockTarget({
                                           uid: reply.ownerUid,
                                           studentId: reply.studentId,
                                           name: reply.authorName,
                                         })
                                       }
                                       className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                                      title="الإبلاغ عن الرد أو حظر صاحبه"
+                                      title="حظر صاحب الرد"
                                     >
-                                      <Flag className="w-3 h-3" />
+                                      <Ban className="w-3 h-3" />
                                     </button>
-                                  )}
+                                  ) : null}
                                 </div>
                               </div>
                               <p className="text-xs text-slate-700 dark:text-stone-300 leading-snug">
@@ -1165,11 +1161,10 @@ export const AppReviewsHub: React.FC<AppReviewsHubProps> = React.memo(({
         )}
       </div>
 
-      {/* Report / Block Modal */}
-      <ReportBlockModal
-        target={reportTarget}
-        reporterStudentId={account.studentId}
-        onClose={() => setReportTarget(null)}
+      {/* Block User Modal */}
+      <BlockUserModal
+        target={blockTarget}
+        onClose={() => setBlockTarget(null)}
       />
     </div>
   );

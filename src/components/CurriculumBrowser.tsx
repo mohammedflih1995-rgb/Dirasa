@@ -35,6 +35,8 @@ interface CurriculumBrowserProps {
   onAskAIAboutUnit?: (unitTitle: string, subjectName: string) => void;
   onGoToTrimesters?: () => void;
   onShareToChat?: (shareText: string) => void;
+  onOpenCheatsheetForSubject?: (subjectName: string) => void;
+  onOpenFlashcardsForSubject?: (subjectName: string) => void;
 }
 
 export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
@@ -44,6 +46,8 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
   onAskAIAboutUnit,
   onGoToTrimesters,
   onShareToChat,
+  onOpenCheatsheetForSubject,
+  onOpenFlashcardsForSubject,
 }) => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -559,6 +563,28 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
 
                           {/* Quick Action Buttons inside Expanded Unit */}
                           <div className="flex items-center justify-end flex-wrap gap-2 pt-2">
+                            {onOpenCheatsheetForSubject && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCheatsheetForSubject(sub.name)}
+                                className="min-h-[38px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/60 dark:hover:bg-teal-900 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800 text-xs font-bold transition cursor-pointer"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" />
+                                <span>ملخصات المادة</span>
+                              </button>
+                            )}
+
+                            {onOpenFlashcardsForSubject && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenFlashcardsForSubject(sub.name)}
+                                className="min-h-[38px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-bold transition cursor-pointer"
+                              >
+                                <Layers className="w-3.5 h-3.5" />
+                                <span>بطاقات الحفظ</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => {
@@ -566,7 +592,7 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                                 setAddedSpacedTopic(unit.title);
                                 setTimeout(() => setAddedSpacedTopic(null), 3000);
                               }}
-                              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition shadow-sm cursor-pointer ${
+                              className={`min-h-[38px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                                 addedSpacedTopic === unit.title
                                   ? 'bg-emerald-600 text-white'
                                   : 'bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/60 dark:hover:bg-purple-900 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
@@ -574,17 +600,17 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                               title="جدولة هذه الوحدة في نظام التكرار المتباعد لتلقي إشعارات ذكية في 5 محطات زمنية"
                             >
                               <Brain className="w-3.5 h-3.5" />
-                              <span>{addedSpacedTopic === unit.title ? 'تمت جدولتها في التكرار 🧠' : 'تكرار متباعد 🧠'}</span>
+                              <span>{addedSpacedTopic === unit.title ? 'تمت الجدولة' : 'تكرار متباعد'}</span>
                             </button>
 
                             {onAskAIAboutUnit && (
                               <button
                                 type="button"
                                 onClick={() => onAskAIAboutUnit(unit.title, sub.name)}
-                                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition shadow-sm cursor-pointer"
+                                className="min-h-[38px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition cursor-pointer"
                               >
                                 <Bot className="w-3.5 h-3.5" />
-                                <span>حل تمارين بالذكاء الاصطناعي ↗</span>
+                                <span>اشرح لي</span>
                               </button>
                             )}
                           </div>

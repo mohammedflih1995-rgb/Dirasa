@@ -23,7 +23,55 @@ import {
   Target,
   Compass,
   TrendingUp,
+  Atom,
+  Briefcase,
+  Building2,
+  Calculator,
+  Cog,
+  Cpu,
+  Dna,
+  FlaskConical,
+  Globe,
+  Globe2,
+  Languages,
+  Scale,
+  Wrench,
+  Zap,
+  RotateCcw,
 } from 'lucide-react';
+
+const SUBJECT_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
+  Atom,
+  BookOpen,
+  Brain,
+  Briefcase,
+  Building2,
+  Calculator,
+  Cog,
+  Compass,
+  Cpu,
+  Dna,
+  FlaskConical,
+  Globe,
+  Globe2,
+  GraduationCap,
+  Languages,
+  Scale,
+  TrendingUp,
+  Wrench,
+  Zap,
+};
+
+function renderSubjectIcon(iconName?: string) {
+  if (!iconName) return <BookOpen className="w-5 h-5" />;
+  const IconComp = SUBJECT_ICON_MAP[iconName];
+  if (IconComp) return <IconComp className="w-5 h-5" />;
+  // If it's a real emoji (non-ASCII short string), render it safely; otherwise default icon
+  if (/^[\p{Emoji}\s]+$/u.test(iconName) && iconName.length <= 4) {
+    return <span className="text-lg leading-none">{iconName}</span>;
+  }
+  return <BookOpen className="w-5 h-5" />;
+}
 import { StreamType, StreamCurriculum, AcademicYearType, TechEngineeringBranch } from '../types';
 import { getCurriculumForStream, loadCurriculumForStream } from '../data/curriculumData';
 import { getStreamInfoForYear } from '../data/streamsData';
@@ -735,16 +783,16 @@ export const TrimesterStudyPlan: React.FC<TrimesterStudyPlanProps> = ({
               >
                 {/* Subject Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-stone-800 pb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-stone-800 border border-teal-200 dark:border-stone-700 flex items-center justify-center text-teal-600 dark:text-teal-400 font-black text-lg shadow-xs">
-                      {sub.icon || '📚'}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 shrink-0 rounded-2xl bg-teal-50 dark:bg-stone-800 border border-teal-200 dark:border-stone-700 flex items-center justify-center text-teal-600 dark:text-teal-400 shadow-xs overflow-hidden">
+                      {renderSubjectIcon(sub.icon)}
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                    <div className="min-w-0">
+                      <div className="flex items-center flex-wrap gap-2">
+                        <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white break-words">
                           {sub.name}
                         </h4>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-stone-800 text-slate-700 dark:text-stone-300">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-stone-800 text-slate-700 dark:text-stone-300 shrink-0">
                           معامل {sub.coefficient}
                         </span>
                       </div>
@@ -775,9 +823,40 @@ export const TrimesterStudyPlan: React.FC<TrimesterStudyPlanProps> = ({
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   {/* Pillar 1: نقاط القوة (Strengths) */}
                   <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/40 space-y-2.5">
-                    <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-black text-xs">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>نقاط القوة المتقنة ({mastered.length})</span>
+                    <div className="flex items-center justify-between gap-2 text-emerald-800 dark:text-emerald-300 font-black text-xs">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>نقاط القوة المتقنة ({mastered.length})</span>
+                      </div>
+                      {mastered.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = { ...lessonStatuses };
+                            mastered.forEach((m) => {
+                              updated[m.id] = 'not_started';
+                            });
+                            setLessonStatuses(updated);
+                            try {
+                              localStorage.setItem('taleb_ordered_lesson_statuses', JSON.stringify(updated));
+                            } catch {}
+                            loadUserAppData<{ completedUnitIds?: string[]; lessonStatuses?: Record<string, string> }>('progress')
+                              .then((existing) =>
+                                saveUserAppData('progress', {
+                                  ...(existing || {}),
+                                  lessonStatuses: updated,
+                                })
+                              )
+                              .catch(() => {});
+                            soundEngine.playSoftClick();
+                          }}
+                          className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-white/80 dark:bg-stone-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-stone-300 border border-emerald-200/80 dark:border-stone-700 flex items-center gap-1 cursor-pointer transition shrink-0"
+                          title="إلغاء إتقان جميع دروس هذه المادة"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>إعادة تعيين</span>
+                        </button>
+                      )}
                     </div>
                     {mastered.length > 0 ? (
                       <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
@@ -787,7 +866,15 @@ export const TrimesterStudyPlan: React.FC<TrimesterStudyPlanProps> = ({
                             className="p-2 rounded-xl bg-white dark:bg-stone-850 border border-emerald-200/50 dark:border-emerald-900/30 text-xs font-bold text-slate-800 dark:text-stone-200 flex items-center justify-between gap-2"
                           >
                             <span className="break-words flex-1 leading-snug">{l.title}</span>
-                            <span className="text-[10px] text-emerald-600 shrink-0 font-black">✓ متقن</span>
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateStatus(l.id, 'not_started')}
+                              className="text-[10px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-rose-100 dark:bg-stone-800 dark:hover:bg-rose-950/50 text-slate-600 hover:text-rose-600 dark:text-stone-300 dark:hover:text-rose-300 shrink-0 font-bold flex items-center gap-1 cursor-pointer transition"
+                              title="إلغاء تعليم هذا الدرس كمتقن"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>إلغاء</span>
+                            </button>
                           </div>
                         ))}
                       </div>
@@ -862,10 +949,11 @@ export const TrimesterStudyPlan: React.FC<TrimesterStudyPlanProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleUpdateStatus(l.id, 'mastered')}
-                                className="px-2 py-0.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-bold cursor-pointer"
-                                title="تعليم كمتقن"
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 dark:bg-stone-800 dark:hover:bg-emerald-950/60 text-slate-700 hover:text-emerald-700 dark:text-stone-300 dark:hover:text-emerald-300 border border-slate-200 dark:border-stone-700 text-[10px] font-bold cursor-pointer flex items-center gap-1 transition whitespace-nowrap"
+                                title="اضغط فقط بعد إتقان هذا الدرس"
                               >
-                                أتقنته ✓
+                                <Circle className="w-3 h-3 shrink-0" />
+                                <span>تحديد كمتقن</span>
                               </button>
                               <button
                                 type="button"

@@ -338,7 +338,6 @@ class SpacedRepetitionService {
       );
     }
 
-    soundEngine.playSuccessPing();
     return notif;
   }
 

@@ -29,6 +29,7 @@ import {
   getStreamInfoForYear,
 } from '../data/streamsData';
 import { appLogo } from '../assets/images';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type ActiveTab =
   | 'ai_assistant'
@@ -191,7 +192,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   ];
 
   return (
-    <header className="sticky top-0 z-30 w-full backdrop-blur-xl bg-white/95 dark:bg-stone-900/95 border-b border-slate-200/80 dark:border-stone-800 transition-colors">
+    <header
+      className="sticky top-0 z-30 w-full backdrop-blur-xl bg-white/95 dark:bg-stone-900/95 border-b border-slate-200/80 dark:border-stone-800 transition-colors pt-[env(safe-area-inset-top,0px)]"
+    >
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
         {/* Top Row: Brand, Master Year/Stream Control, Notifications, Account & Menu */}
         <div className="flex items-center justify-between h-14 sm:h-16 gap-3">
@@ -306,6 +309,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                       <Users className="w-4 h-4 shrink-0" />
                       <span>ملفي وبطاقة الطالب (<bdi>ID</bdi>)</span>
                     </button>
+
+                    <PWAInstallButton onDone={() => setIsMenuOpen(false)} />
 
                     <div className="pt-1.5 mt-1 border-t border-slate-100 dark:border-stone-800 space-y-0.5">
                       {utilityTabs.map((tab) => {

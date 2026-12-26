@@ -89,6 +89,8 @@ export interface CompanionNotification {
     | 'motivation';
   senderName?: string;
   senderAvatar?: string;
+  targetFriendUid?: string;
+  targetGroupId?: string;
   actionLabel?: string;
   actionTab?: string;
   badgeText?: string;

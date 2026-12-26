@@ -1279,43 +1279,80 @@ export async function sendDirectMessage(
 
 /**
  * 14. Real-time Incoming Direct Messages Listener scoped by participantUids.
+ * Tracks seen message IDs in localStorage so friend replies that arrived while
+ * the app was closed still surface as real unread notifications on next open,
+ * without ever re-alerting old already-seen messages.
  */
+const SEEN_DIRECT_MSG_KEY = 'taleb_seen_direct_msg_ids';
+const SEEN_GROUP_MSG_KEY = 'taleb_seen_group_msg_ids';
+
+function readSeenIdSet(storageKey: string): { exists: boolean; set: Set<string> } {
+  if (typeof localStorage === 'undefined') return { exists: false, set: new Set() };
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw === null) return { exists: false, set: new Set() };
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return { exists: true, set: new Set(parsed.filter((v): v is string => typeof v === 'string')) };
+    }
+  } catch {}
+  return { exists: false, set: new Set() };
+}
+
+function writeSeenIdSet(storageKey: string, set: Set<string>) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(Array.from(set).slice(-300)));
+  } catch {}
+}
+
 export function subscribeToIncomingDirectMessages(
   _myStudentId: string,
   onMessage: (msg: {
     chatId: string;
+    messageId: string;
+    senderUid: string;
     senderId: string;
     senderName: string;
     text: string;
     timestamp: string;
+    isOfflineCatchup?: boolean;
   }) => void
 ): () => void {
   let disposed = false;
   let unsub: (() => void) | null = null;
-  let isInitial = true;
-  const processedMsgIds = new Set<string>();
+  const stored = readSeenIdSet(SEEN_DIRECT_MSG_KEY);
+  const hasBaseline = stored.exists;
+  let seededInitialBaseline = hasBaseline;
+  const processedMsgIds = stored.set;
 
   ensureAuth().then((user) => {
     if (disposed || !user) return;
 
     const qChats = query(
       collection(db, 'directChats'),
-      where('participantUids', 'array-contains', user.uid)
+      where('participantUids', 'array-contains', user.uid),
+      limit(50)
     );
 
     unsub = onSnapshot(
       qChats,
       (snapshot) => {
-        if (isInitial) {
+        // First time on this device: record current lastMessage IDs as baseline so we don't spam old history
+        if (!seededInitialBaseline) {
           snapshot.docs.forEach((d) => {
-            const data = d.data();
-            if (data.lastMessage?.id) {
-              processedMsgIds.add(data.lastMessage.id);
+            const lastMsg = d.data().lastMessage;
+            if (lastMsg?.id) {
+              processedMsgIds.add(lastMsg.id);
             }
           });
-          isInitial = false;
+          writeSeenIdSet(SEEN_DIRECT_MSG_KEY, processedMsgIds);
+          seededInitialBaseline = true;
           return;
         }
+
+        let dirty = false;
+        const isFirstSnapshot = snapshot.docChanges().length === snapshot.docs.length && snapshot.docs.length > 0;
 
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'added' || change.type === 'modified') {
@@ -1328,16 +1365,24 @@ export function subscribeToIncomingDirectMessages(
               !processedMsgIds.has(lastMsg.id)
             ) {
               processedMsgIds.add(lastMsg.id);
+              dirty = true;
               onMessage({
                 chatId: change.doc.id,
-                senderId: lastMsg.senderId || lastMsg.senderUid || '',
-                senderName: lastMsg.senderName || 'زميل دراسي',
-                text: lastMsg.text || 'رسالة جديدة',
-                timestamp: lastMsg.timestamp || 'الآن',
+                messageId: String(lastMsg.id),
+                senderUid: String(lastMsg.senderUid || ''),
+                senderId: String(lastMsg.senderId || lastMsg.senderUid || ''),
+                senderName: String(lastMsg.senderName || 'زميل دراسي'),
+                text: String(lastMsg.text || 'رسالة جديدة'),
+                timestamp: String(lastMsg.timestamp || 'الآن'),
+                isOfflineCatchup: isFirstSnapshot && change.type === 'added',
               });
             }
           }
         });
+
+        if (dirty) {
+          writeSeenIdSet(SEEN_DIRECT_MSG_KEY, processedMsgIds);
+        }
       },
       (err) =>
         reportFirestoreIssue(
@@ -1345,6 +1390,98 @@ export function subscribeToIncomingDirectMessages(
           OperationType.LIST,
           'directChats',
           'Incoming direct messages listener error:'
+        )
+    );
+  });
+
+  return () => {
+    disposed = true;
+    if (unsub) unsub();
+  };
+}
+
+/**
+ * 14-b. Real-time Incoming Study Group Messages Listener scoped by memberUids.
+ * Alerts the student whenever a classmate posts a reply in one of their study groups.
+ */
+export function subscribeToIncomingStudyGroupMessages(
+  onMessage: (msg: {
+    groupId: string;
+    groupName: string;
+    messageId: string;
+    senderUid: string;
+    senderName: string;
+    text: string;
+    timestamp: string;
+    isOfflineCatchup?: boolean;
+  }) => void
+): () => void {
+  let disposed = false;
+  let unsub: (() => void) | null = null;
+  const stored = readSeenIdSet(SEEN_GROUP_MSG_KEY);
+  let seededInitialBaseline = stored.exists;
+  const processedMsgIds = stored.set;
+
+  ensureAuth().then((user) => {
+    if (disposed || !user) return;
+
+    const qGroups = query(
+      collection(db, 'studyGroups'),
+      where('memberUids', 'array-contains', user.uid),
+      limit(30)
+    );
+
+    unsub = onSnapshot(
+      qGroups,
+      (snapshot) => {
+        if (!seededInitialBaseline) {
+          snapshot.docs.forEach((d) => {
+            const lastMsg = d.data().lastMessage;
+            if (lastMsg?.id) {
+              processedMsgIds.add(`${d.id}:${lastMsg.id}`);
+            }
+          });
+          writeSeenIdSet(SEEN_GROUP_MSG_KEY, processedMsgIds);
+          seededInitialBaseline = true;
+          return;
+        }
+
+        let dirty = false;
+        const isFirstSnapshot = snapshot.docChanges().length === snapshot.docs.length && snapshot.docs.length > 0;
+
+        snapshot.docChanges().forEach((change) => {
+          if (change.type === 'added' || change.type === 'modified') {
+            const data = change.doc.data();
+            const lastMsg = data.lastMessage;
+            if (!lastMsg?.id || lastMsg.senderUid === user.uid) return;
+            const seenKey = `${change.doc.id}:${lastMsg.id}`;
+            if (processedMsgIds.has(seenKey)) return;
+
+            processedMsgIds.add(seenKey);
+            dirty = true;
+            onMessage({
+              groupId: change.doc.id,
+              groupName: String(data.name || 'فوج دراسي'),
+              messageId: String(lastMsg.id),
+              senderUid: String(lastMsg.senderUid || ''),
+              senderName: String(lastMsg.senderName || 'زميل'),
+              text: String(lastMsg.text || 'رسالة جديدة في الفوج'),
+              timestamp: String(lastMsg.timestamp || 'الآن'),
+              isOfflineCatchup: isFirstSnapshot && change.type === 'added',
+            });
+          }
+        });
+
+        if (dirty) {
+          writeSeenIdSet(SEEN_GROUP_MSG_KEY, processedMsgIds);
+        }
+      },
+      (err) =>
+        reportFirestoreIssue(
+          err,
+          OperationType.LIST,
+          'studyGroups',
+          'Incoming study group messages listener error:'
         )
     );
   });
@@ -2148,100 +2285,7 @@ export function subscribeToBlockedUsers(
 }
 
 // ==========================================
-// 19. SAFETY REPORTS (`reports/{reportId}`)
-// ==========================================
-
-export type ReportTargetType = 'user' | 'review' | 'reply' | 'message' | 'group';
-
-export interface SafetyReportRecord {
-  id: string;
-  reporterUid: string;
-  reporterStudentId?: string | null;
-  targetType: ReportTargetType;
-  targetId: string;
-  targetUid?: string | null;
-  targetName?: string | null;
-  reason: string;
-  details?: string | null;
-  status: 'open' | 'reviewed' | 'resolved' | 'dismissed';
-  createdAt?: any;
-}
-
-export async function submitReport(payload: {
-  reporterStudentId?: string;
-  targetType: ReportTargetType;
-  targetId: string;
-  targetUid?: string;
-  targetName?: string;
-  reason: string;
-  details?: string;
-}): Promise<string> {
-  const user = await ensureAuth();
-  if (!user) throw new Error('تعذّر التحقق من هويتك، أعد تحميل الصفحة.');
-
-  const reportId = `rep_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    await setDoc(doc(db, 'reports', reportId), {
-      id: reportId,
-      reporterUid: user.uid,
-      reporterStudentId: payload.reporterStudentId ? payload.reporterStudentId.slice(0, 64) : null,
-      targetType: payload.targetType,
-      targetId: String(payload.targetId).slice(0, 160) || 'unknown',
-      targetUid: payload.targetUid ? payload.targetUid.slice(0, 128) : null,
-      targetName: payload.targetName ? payload.targetName.slice(0, 120) : null,
-      reason: payload.reason.trim().slice(0, 120) || 'محتوى مخالف',
-      details: payload.details ? payload.details.trim().slice(0, 1000) : null,
-      status: 'open',
-      createdAt: serverTimestamp(),
-    });
-    return reportId;
-  } catch (err) {
-    reportFirestoreIssue(
-      err,
-      OperationType.CREATE,
-      `reports/${reportId}`,
-      'Error submitting report:'
-    );
-    throw err;
-  }
-}
-
-export function subscribeToMyReports(
-  callback: (reports: SafetyReportRecord[]) => void
-): () => void {
-  let disposed = false;
-  let unsub: (() => void) | null = null;
-
-  ensureAuth().then((user) => {
-    if (disposed || !user) return;
-    const q = query(
-      collection(db, 'reports'),
-      where('reporterUid', '==', user.uid),
-      limit(50)
-    );
-    unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as SafetyReportRecord)
-          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-        callback(list);
-      },
-      (err) => {
-        console.warn('My reports listener warning:', err);
-        callback([]);
-      }
-    );
-  });
-
-  return () => {
-    disposed = true;
-    if (unsub) unsub();
-  };
-}
-
-// ==========================================
-// 20. CLIENT-SIDE ACCOUNT & PERSONAL DATA DELETION
+// 19. CLIENT-SIDE ACCOUNT & PERSONAL DATA DELETION
 // ==========================================
 
 export async function deleteMyAccountData(studentId?: string): Promise<{
@@ -2444,58 +2488,6 @@ export function isCurrentUserAdmin(): boolean {
   const user = auth.currentUser;
   if (!user) return false;
   return user.email === ADMIN_EMAIL && user.emailVerified === true;
-}
-
-export function subscribeToAllReports(
-  callback: (reports: SafetyReportRecord[]) => void,
-  onError?: (err: any) => void
-): () => void {
-  let disposed = false;
-  let unsub: (() => void) | null = null;
-
-  ensureAuth().then((user) => {
-    if (disposed || !user) return;
-    if (user.email !== ADMIN_EMAIL || !user.emailVerified) {
-      callback([]);
-      return;
-    }
-    const q = query(collection(db, 'reports'), limit(100));
-    unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as SafetyReportRecord)
-          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-        callback(list);
-      },
-      (err) => {
-        console.warn('Admin reports listener warning:', err);
-        onError?.(err);
-        callback([]);
-      }
-    );
-  });
-
-  return () => {
-    disposed = true;
-    if (unsub) unsub();
-  };
-}
-
-export async function updateReportStatus(
-  reportId: string,
-  status: SafetyReportRecord['status']
-): Promise<void> {
-  if (!isCurrentUserAdmin()) {
-    throw new Error('هذا الإجراء متاح لحساب المشرف الموثق فقط.');
-  }
-  await updateDoc(doc(db, 'reports', reportId), { status });
-}
-
-export async function deleteReportById(reportId: string): Promise<void> {
-  const user = await ensureAuth();
-  if (!user) throw new Error('يرجى تسجيل الدخول أولاً.');
-  await deleteDoc(doc(db, 'reports', reportId));
 }
 
 export async function adminDeleteReview(reviewId: string): Promise<void> {

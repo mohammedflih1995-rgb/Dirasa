@@ -16,6 +16,7 @@ import {
 import { CompanionNotification } from '../types';
 import { algerianTeacherVoice } from '../utils/teacherVoice';
 import { soundEngine } from '../utils/audio';
+import { browserNotification } from '../utils/browserNotification';
 import { formatNotificationTime } from '../utils/notificationUtils';
 
 interface RealtimeNotificationToastProps {
@@ -29,33 +30,29 @@ export const RealtimeNotificationToast: React.FC<RealtimeNotificationToastProps>
   onClose,
   onActionClick,
 }) => {
-  const [progress, setProgress] = useState(100);
+  const [shrinking, setShrinking] = useState(false);
 
   useEffect(() => {
     if (!notification) return;
 
-    // Reset progress to 100%
-    setProgress(100);
+    setShrinking(false);
 
-    // Audio alert on arrival using student's selected tone
-    soundEngine.playAlertTone();
+    // Play alert tone once on toast arrival (respects user's sound toggle unless explicitly flagged silent)
+    if (browserNotification.isSoundEnabled() && !(notification as any)._soundPlayed) {
+      soundEngine.playAlertTone();
+    }
 
     const duration = 8000; // 8 seconds
-    const intervalTime = 100;
-    const step = (intervalTime / duration) * 100;
+    const rafId = requestAnimationFrame(() => {
+      setShrinking(true);
+    });
 
-    // Timer solely for updating visual progress bar
-    const progressInterval = setInterval(() => {
-      setProgress((prev) => Math.max(0, prev - step));
-    }, intervalTime);
-
-    // Dedicated timeout for auto-dismiss (never inside a setState callback!)
     const dismissTimeout = setTimeout(() => {
       onClose();
     }, duration);
 
     return () => {
-      clearInterval(progressInterval);
+      cancelAnimationFrame(rafId);
       clearTimeout(dismissTimeout);
     };
   }, [notification?.id]);
@@ -206,12 +203,15 @@ export const RealtimeNotificationToast: React.FC<RealtimeNotificationToastProps>
           </button>
         </div>
 
-        {/* Progress Bar (countdown to auto-dismiss) */}
-        <div className="absolute bottom-0 left-0 right-0 h-1 bg-stone-800">
+        {/* Progress Bar (GPU-composited scaleX countdown — zero JS interval re-renders) */}
+        <div className="absolute bottom-0 left-0 right-0 h-1 bg-stone-800 overflow-hidden">
           <div
-            className="h-full bg-gradient-to-r from-teal-400 to-emerald-500 transition-all duration-100 ease-linear"
-            style={{ width: `${progress}%` }}
-          ></div>
+            className="h-full w-full origin-right bg-gradient-to-r from-teal-400 to-emerald-500 transition-transform ease-linear"
+            style={{
+              transform: shrinking ? 'scaleX(0)' : 'scaleX(1)',
+              transitionDuration: shrinking ? '8000ms' : '0ms',
+            }}
+          />
         </div>
       </div>
     </div>

@@ -10,6 +10,7 @@ import { getSpaceForTab } from './utils/navigationSpaces';
 import { WelcomeDedicationModal } from './components/DedicationView';
 import { StreamSelectionModal } from './components/StreamSelectionModal';
 import type { NotebookSubTab } from './components/StudyNotebook';
+import type { ChatDeepLinkTarget } from './components/RealStudentChat';
 
 // Retry wrapper for lazy-loaded chunks to recover cleanly from transient network or dev-server reloads
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -79,45 +80,132 @@ import {
   getNotificationPriorityScore,
 } from './utils/notificationUtils';
 import { normalizeStudentId, generateRandomSuffix } from './utils/studentIdHelper';
-import { syncStudentProfile, subscribeToFriendRequests, subscribeToIncomingDirectMessages, subscribeToScheduleSlots, saveScheduleSlotsToDb } from './services/firestoreService';
+import {
+  syncStudentProfile,
+  subscribeToFriendRequests,
+  subscribeToIncomingDirectMessages,
+  subscribeToIncomingStudyGroupMessages,
+  subscribeToScheduleSlots,
+  saveScheduleSlotsToDb,
+} from './services/firestoreService';
 import { ensureAuth } from './firebase';
 import { appLogo } from './assets/images';
 import {
   Sparkles,
-  Bot,
-  Calendar,
-  Timer,
-  Calculator,
-  BookOpen,
-  Heart,
-  Wind,
-  CheckCircle2,
-  GraduationCap,
-  Users,
-  BellRing,
-  Smartphone,
-  X,
-  User,
-  Volume2,
-  Layers,
   HelpCircle,
-  Settings,
   Loader2,
 } from 'lucide-react';
+
+const VALID_ACTIVE_TABS = new Set<ActiveTab>([
+  'ai_assistant',
+  'notifications',
+  'students_chat',
+  'trimesters',
+  'workspace',
+  'revisions',
+  'achievements',
+  'curriculum',
+  'files',
+  'planner',
+  'pomodoro',
+  'grades',
+  'motivation',
+  'reviews',
+  'teachers',
+  'dedication',
+]);
+
+function resolveTargetTab(raw?: string | null): ActiveTab | 'account' | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  if (cleaned === 'account') return 'account';
+  if (cleaned === 'home') return 'ai_assistant';
+  if (VALID_ACTIVE_TABS.has(cleaned as ActiveTab)) {
+    return cleaned as ActiveTab;
+  }
+  return null;
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('ai_assistant');
   const [notebookSubTab, setNotebookSubTab] = useState<NotebookSubTab>('cheatsheets');
   const [notebookSubTabTrigger, setNotebookSubTabTrigger] = useState<number>(0);
+  const [notebookInitialSubject, setNotebookInitialSubject] = useState<string | undefined>(undefined);
+  const [notebookSubjectTrigger, setNotebookSubjectTrigger] = useState<number>(0);
   const [isBreathingOpen, setIsBreathingOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isStreamModalOpen, setIsStreamModalOpen] = useState(false);
   const [isNotifSettingsOpen, setIsNotifSettingsOpen] = useState(false);
   const [isWakeLockActive, setIsWakeLockActive] = useState(() => screenWakeLock.isActive());
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+
+  const [chatDeepLinkTarget, setChatDeepLinkTarget] = useState<ChatDeepLinkTarget | null>(null);
 
   useEffect(() => {
     void ensureAuth();
+  }, []);
+
+  // Read deep-link parameters (?tab=..., ?friendUid=..., ?groupId=...) when opened from a notification
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawTab = params.get('tab');
+      const friendUid = params.get('friendUid');
+      const groupId = params.get('groupId');
+      const senderName = params.get('senderName');
+
+      if (!rawTab && !friendUid && !groupId) return;
+
+      if (groupId) {
+        setChatDeepLinkTarget({
+          type: 'group',
+          groupId,
+          name: senderName || undefined,
+          nonce: Date.now(),
+        });
+      } else if (friendUid) {
+        setChatDeepLinkTarget({
+          type: 'friend',
+          uid: friendUid,
+          name: senderName || undefined,
+          nonce: Date.now(),
+        });
+      }
+
+      const resolved = resolveTargetTab(rawTab || (friendUid || groupId ? 'students_chat' : null));
+      if (resolved === 'account') {
+        setIsAccountOpen(true);
+      } else if (resolved) {
+        setActiveTab(resolved);
+      }
+
+      params.delete('tab');
+      params.delete('friendUid');
+      params.delete('groupId');
+      params.delete('senderName');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    } catch {}
+  }, []);
+
+  // Idle prefetch popular lazy tabs so switching feels instantaneous
+  useEffect(() => {
+    const prefetch = () => {
+      void import('./components/RealStudentChat');
+      void import('./components/NotificationsHub');
+      void import('./components/StudyNotebook');
+      void import('./components/StudyPlanner');
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetch, { timeout: 3000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetch, 2000);
+    return () => window.clearTimeout(timer);
   }, []);
   const [isDedicationWelcomeOpen, setIsDedicationWelcomeOpen] = useState<boolean>(() => {
     try {
@@ -418,6 +506,11 @@ export default function App() {
       localStorage.setItem('taleb_theme', 'dark');
     } else {
       document.documentElement.classList.remove('dark');
+      localStorage.setItem('taleb_theme', 'light');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', darkMode ? '#0c0a09' : '#0f766e');
     }
   }, [darkMode]);
 
@@ -436,12 +529,27 @@ export default function App() {
   });
 
   useEffect(() => {
-    const sorted = sortNotificationsCleanly(notifications).slice(0, 20);
-    localStorage.setItem('taleb_companion_notifications', JSON.stringify(sorted));
+    try {
+      const sorted = sortNotificationsCleanly(notifications).slice(0, 20);
+      localStorage.setItem('taleb_companion_notifications', JSON.stringify(sorted));
+    } catch {}
   }, [notifications]);
 
   // Active Toast Popup for Realtime In-App Notification (Top floating banner)
   const [activeToast, setActiveToast] = useState<CompanionNotification | null>(null);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  const accountNameRef = useRef<string>(account.name);
+  const currentStreamRef = useRef<StreamType>(currentStream);
+  const syncedStudentIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    accountNameRef.current = account.name;
+    currentStreamRef.current = currentStream;
+  }, [account.name, currentStream]);
 
   // Helper: Add real, verified notification with clean aggregation & timestamp ordering
   const addSmartNotification = useCallback((incomingNotif: CompanionNotification, showToast: boolean = true) => {
@@ -450,32 +558,45 @@ export default function App() {
     }
 
     const createdAt = inferNotificationCreatedAt(incomingNotif);
+    const isDnd = typeof window !== 'undefined' && localStorage.getItem('taleb_notifs_dnd') === 'true';
 
     // Ephemeral test notifications only show toast without polluting persistent notification history
     if (incomingNotif.isTest) {
-      const isDnd = typeof window !== 'undefined' && localStorage.getItem('taleb_notifs_dnd') === 'true';
-      if (showToast && !isDnd && !isOpeningSequenceOpenRef.current) {
+      if (showToast && !isOpeningSequenceOpenRef.current) {
         setActiveToast({ ...incomingNotif, createdAt });
       }
       return;
     }
 
-    let toastToDisplay: CompanionNotification = { ...incomingNotif, createdAt };
+    const notifPriority = getNotificationPriorityScore(incomingNotif);
+    const preparedNotif: CompanionNotification = {
+      ...incomingNotif,
+      createdAt,
+      priority: notifPriority,
+    };
+
+    const isAlarmOrDirect =
+      preparedNotif.id.startsWith('daily-alarm-') ||
+      preparedNotif.id.startsWith('slot-') ||
+      preparedNotif.type === 'official';
+
+    let shouldShowToast = showToast && !isDnd && !isOpeningSequenceOpenRef.current;
 
     setNotifications((prev) => {
-      // 1. Deduplication check
-      if (prev.some((n) => n.id === incomingNotif.id || (n.title === incomingNotif.title && n.message === incomingNotif.message))) {
+      // 1. Strict deduplication by ID, or identical UNREAD notification within 5 minutes
+      const isDuplicate = prev.some(
+        (n) =>
+          n.id === preparedNotif.id ||
+          (!n.isRead &&
+            n.title === preparedNotif.title &&
+            n.message === preparedNotif.message &&
+            Math.abs(createdAt - inferNotificationCreatedAt(n)) < 5 * 60 * 1000)
+      );
+      if (isDuplicate) {
         return prev;
       }
 
-      const notifPriority = getNotificationPriorityScore(incomingNotif);
-      const preparedNotif: CompanionNotification = {
-        ...incomingNotif,
-        createdAt,
-        priority: notifPriority,
-      };
-
-      // 2. CASE 1: DIRECT MESSAGES (Aggregate by sender)
+      // 2. CASE 1: DIRECT MESSAGES (Aggregate by sender when unread)
       if (
         preparedNotif.senderName &&
         (preparedNotif.type === 'message' || preparedNotif.type === 'group' || preparedNotif.actionTab === 'students_chat')
@@ -507,25 +628,16 @@ export default function App() {
             actionTab: 'students_chat',
           };
 
-          toastToDisplay = aggregatedMessageNotif;
           const updated = [...prev];
           updated.splice(existingSenderIndex, 1);
           return sortNotificationsCleanly([aggregatedMessageNotif, ...updated]).slice(0, 20);
         }
       }
 
-      // 3. CASE 2: STUDY & REVISION NOTIFICATIONS (Aggregate into one consolidated study card)
-      const isStudyType =
-        preparedNotif.type === 'spaced_repetition' ||
-        preparedNotif.type === 'reminder' ||
-        preparedNotif.type === 'pomodoro' ||
-        preparedNotif.actionTab === 'revisions';
-
-      if (isStudyType) {
+      // 3. CASE 2: SPACED REPETITION NOTIFICATIONS ONLY (never swallow Daily Alarms or Schedule Alarms!)
+      if (!isAlarmOrDirect && (preparedNotif.type === 'spaced_repetition' || preparedNotif.actionTab === 'revisions')) {
         const existingStudyIndex = prev.findIndex(
-          (n) =>
-            !n.isRead &&
-            (n.type === 'spaced_repetition' || n.type === 'reminder' || n.type === 'pomodoro' || n.actionTab === 'revisions')
+          (n) => !n.isRead && (n.type === 'spaced_repetition' || n.actionTab === 'revisions')
         );
 
         if (existingStudyIndex !== -1) {
@@ -550,40 +662,24 @@ export default function App() {
             actionTab: preparedNotif.actionTab || 'revisions',
           };
 
-          toastToDisplay = aggregatedStudyNotif;
           const updated = [...prev];
           updated.splice(existingStudyIndex, 1);
           return sortNotificationsCleanly([aggregatedStudyNotif, ...updated]).slice(0, 20);
-        } else {
-          preparedNotif.count = 1;
-          preparedNotif.badgeText = 'تذكير مذاكرة';
         }
       }
 
-      // 4. REAL EVENTS (Official verified news, friend requests, direct messages, tips)
-      toastToDisplay = preparedNotif;
+      // 4. REAL EVENTS (Official verified news, alarms, friend requests, direct messages, tips)
       return sortNotificationsCleanly([preparedNotif, ...prev]).slice(0, 20);
     });
 
-    const isDnd = typeof window !== 'undefined' && localStorage.getItem('taleb_notifs_dnd') === 'true';
-    if (showToast && !isDnd && !isOpeningSequenceOpenRef.current) {
-      setActiveToast(toastToDisplay);
+    if (shouldShowToast) {
+      setActiveToast(preparedNotif);
     }
   }, []);
 
-  // Notification permission banner state
-  const [showNotifBanner, setShowNotifBanner] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      browserNotification.isSupported() &&
-      browserNotification.getPermission() === 'default' &&
-      !sessionStorage.getItem('taleb_dismiss_notif_banner')
-    );
-  });
-
-  // Background and Visibilitychange handler: Real events & exit/return OS notification hooks
+  // Background and Visibilitychange handler: Real events & exit/return OS notification hooks (registered once!)
   useEffect(() => {
-    browserNotification.initServiceWorker();
+    browserNotification.startDailyAlarmsScheduler();
 
     // 1. Spaced Repetition Due Alert Listener
     const handleSpacedRepetitionEvent = (e: any) => {
@@ -593,51 +689,83 @@ export default function App() {
           createdAt: inferNotificationCreatedAt(e.detail),
         };
         if (notif.isTest) {
-          const isDnd = typeof window !== 'undefined' && localStorage.getItem('taleb_notifs_dnd') === 'true';
-          if (!isDnd && !isOpeningSequenceOpenRef.current) {
-            setActiveToast(notif);
-          }
           if (!isOpeningSequenceOpenRef.current) {
-            soundEngine.playZenChime();
+            setActiveToast(notif);
           }
           return;
         }
         addSmartNotification(notif, true);
-        if (!isOpeningSequenceOpenRef.current) {
-          soundEngine.playZenChime();
-        }
       }
     };
     window.addEventListener('taleb-spaced-repetition-alert', handleSpacedRepetitionEvent);
 
-    // 2. Notification click custom event listener
-    const handleTabNav = (e: any) => {
+    // 1.5 Daily Study Alarm Listener (05:30, 17:00, 20:30)
+    const handleDailyAlarmEvent = (e: any) => {
       if (e.detail) {
-        setActiveTab(e.detail as ActiveTab);
+        // Sound plays once via RealtimeNotificationToast (or here if DND is off and toast hidden)
+        addSmartNotification(e.detail as CompanionNotification, true);
+      }
+    };
+    window.addEventListener('taleb-daily-alarm-alert', handleDailyAlarmEvent);
+
+    // 2. Notification click custom event listener (supports both string and deep-link object)
+    const handleTabNav = (e: any) => {
+      const detail = e?.detail;
+      if (!detail) return;
+      if (typeof detail === 'string') {
+        const resolved = resolveTargetTab(detail);
+        if (resolved === 'account') {
+          setIsAccountOpen(true);
+        } else if (resolved) {
+          setActiveTab(resolved);
+        }
+        return;
+      }
+      if (typeof detail === 'object') {
+        const targetFriendUid = typeof detail.targetFriendUid === 'string' ? detail.targetFriendUid : undefined;
+        const targetGroupId = typeof detail.targetGroupId === 'string' ? detail.targetGroupId : undefined;
+        const senderName = typeof detail.senderName === 'string' ? detail.senderName : undefined;
+        if (targetGroupId) {
+          setChatDeepLinkTarget({
+            type: 'group',
+            groupId: targetGroupId,
+            name: senderName,
+            nonce: Date.now(),
+          });
+        } else if (targetFriendUid || senderName) {
+          setChatDeepLinkTarget({
+            type: 'friend',
+            uid: targetFriendUid,
+            name: senderName,
+            nonce: Date.now(),
+          });
+        }
+        const resolved = resolveTargetTab(
+          detail.tab || detail.actionTab || (targetFriendUid || targetGroupId ? 'students_chat' : null)
+        );
+        if (resolved === 'account') {
+          setIsAccountOpen(true);
+        } else if (resolved) {
+          setActiveTab(resolved);
+        }
       }
     };
     window.addEventListener('taleb-navigate-tab', handleTabNav);
 
-    // 3. PWA Before Install Prompt Listener
-    const handleBeforeInstall = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
-
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         browserNotification.recordExitTimestamp();
-        browserNotification.scheduleExitNotification(account.name, currentStream);
+        browserNotification.scheduleExitNotification(accountNameRef.current, currentStreamRef.current);
       } else if (document.visibilityState === 'visible') {
         browserNotification.cancelExitNotification();
+        browserNotification.checkDueAlarms();
         screenWakeLock.handleVisibilityReacquire();
       }
     };
 
     const handlePageHide = () => {
       browserNotification.recordExitTimestamp();
-      browserNotification.scheduleExitNotification(account.name, currentStream);
+      browserNotification.scheduleExitNotification(accountNameRef.current, currentStreamRef.current);
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -646,13 +774,14 @@ export default function App() {
 
     return () => {
       window.removeEventListener('taleb-spaced-repetition-alert', handleSpacedRepetitionEvent);
+      window.removeEventListener('taleb-daily-alarm-alert', handleDailyAlarmEvent);
       window.removeEventListener('taleb-navigate-tab', handleTabNav);
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
+      browserNotification.stopDailyAlarmsScheduler();
     };
-  }, [account.name, currentStream, addSmartNotification]);
+  }, [addSmartNotification]);
 
   // Deferred initial Spaced Repetition toast: only for real student-scheduled due lessons
   useEffect(() => {
@@ -700,35 +829,42 @@ export default function App() {
     let isMounted = true;
     let unsubFriendReqs: (() => void) | null = null;
     let unsubDirectMsgs: (() => void) | null = null;
+    let unsubGroupMsgs: (() => void) | null = null;
 
     const startSync = async () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      if (unsubFriendReqs || unsubDirectMsgs) return;
+      if (unsubFriendReqs || unsubDirectMsgs || unsubGroupMsgs) return;
 
       await ensureAuth().catch(() => null);
-      if (!isMounted || unsubFriendReqs || unsubDirectMsgs) return;
+      if (!isMounted || unsubFriendReqs || unsubDirectMsgs || unsubGroupMsgs) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
-      // Sync student profile to Firestore (updates studentId if collision detected)
-      syncStudentProfile(account)
-        .then((resolvedId) => {
-          if (isMounted && resolvedId && resolvedId !== account.studentId) {
-            setAccount((cur) => {
-              if (cur.studentId === resolvedId) return cur;
-              const nextAcc = { ...cur, studentId: resolvedId };
-              try {
-                localStorage.setItem('taleb_user_account', JSON.stringify(nextAcc));
-              } catch {}
-              return nextAcc;
-            });
-          }
-        })
-        .catch(() => {});
+      // Sync student profile to Firestore once per studentId (not on every tab switch!)
+      if (syncedStudentIdRef.current !== account.studentId) {
+        syncedStudentIdRef.current = account.studentId;
+        syncStudentProfile(account)
+          .then((resolvedId) => {
+            if (isMounted && resolvedId && resolvedId !== account.studentId) {
+              syncedStudentIdRef.current = resolvedId;
+              setAccount((cur) => {
+                if (cur.studentId === resolvedId) return cur;
+                const nextAcc = { ...cur, studentId: resolvedId };
+                try {
+                  localStorage.setItem('taleb_user_account', JSON.stringify(nextAcc));
+                } catch {}
+                return nextAcc;
+              });
+            }
+          })
+          .catch(() => {
+            syncedStudentIdRef.current = null;
+          });
+      }
 
       // 1. Friend Requests Listener
       unsubFriendReqs = subscribeToFriendRequests(
       account.studentId,
-      ({ incoming, outgoing, newAcceptedNotification }) => {
+      ({ incoming, newAcceptedNotification }) => {
         const pendingIncoming = incoming.filter((r) => r.status === 'pending');
         let seenChanged = false;
         for (const req of pendingIncoming) {
@@ -736,10 +872,9 @@ export default function App() {
           if (!knownIncomingReqsRef.current.has(reqSeenKey) && !knownIncomingReqsRef.current.has(req.id)) {
             knownIncomingReqsRef.current.add(reqSeenKey);
             seenChanged = true;
-            soundEngine.playZenChime();
             const parsedTs = req.date ? Date.parse(req.date) : NaN;
             const notif: CompanionNotification = {
-              id: `req-${req.id}-${Date.now()}`,
+              id: `req-${req.id}`,
               title: 'طلب صداقة جديد من زميل 🤝',
               message: `أرسل لك الطالب ${req.senderName} (${req.senderId}) طلب صداقة للتواصل والمذاكرة.`,
               time: 'الآن',
@@ -753,9 +888,9 @@ export default function App() {
 
             // Also send native browser/mobile notification if tab is hidden
             if (document.visibilityState === 'hidden') {
-              browserNotification.sendNativeNotification(notif.title, {
+              void browserNotification.sendNativeNotification(notif.title, {
                 body: notif.message,
-                tag: 'friend-req',
+                tag: `friend-req-${req.id}`,
                 actionTab: 'account',
               });
             }
@@ -770,43 +905,51 @@ export default function App() {
         }
 
         if (newAcceptedNotification) {
-          soundEngine.playZenChime();
           const notif: CompanionNotification = {
-            id: `acc-${newAcceptedNotification.id}-${Date.now()}`,
+            id: `acc-${newAcceptedNotification.id}`,
             title: 'تم قبول طلب الصداقة! 🎉',
             message: `قبل الطالب ${newAcceptedNotification.name} (${newAcceptedNotification.studentId}) طلب صداقتك بنجاح! يمكنك الآن مراسلته والمذاكرة معه.`,
             time: 'الآن',
             createdAt: Date.now(),
             isRead: false,
             type: 'friend_request',
-            actionLabel: 'تصفح قائمة الأصدقاء',
-            actionTab: 'account',
+            actionLabel: 'فتح المحادثة مع صديقك',
+            actionTab: 'students_chat',
+            targetFriendUid: (newAcceptedNotification as any).uid || undefined,
+            senderName: newAcceptedNotification.name,
           };
           addSmartNotification(notif, true);
 
           if (document.visibilityState === 'hidden') {
-            browserNotification.sendNativeNotification(notif.title, {
+            void browserNotification.sendNativeNotification(notif.title, {
               body: notif.message,
-              tag: 'friend-accepted',
+              tag: `friend-accepted-${newAcceptedNotification.id}`,
               actionTab: 'students_chat',
+              data: {
+                targetFriendUid: (newAcceptedNotification as any).uid || undefined,
+                senderName: newAcceptedNotification.name,
+              },
             });
           }
         }
       }
     );
 
-    // 2. Real-time Incoming Direct Messages from real classmates
+    // 2. Real-time Incoming Direct Messages from real classmates (with offline catch-up)
     unsubDirectMsgs = subscribeToIncomingDirectMessages(account.studentId, (incomingMsg) => {
-      // If user is currently looking at the chat tab actively, just play gentle soft audio cue
-      if (activeTab === 'students_chat' && document.visibilityState === 'visible') {
-        soundEngine.playSoftClick();
+      // If user is currently looking at the chat tab actively and it's live (not offline catch-up), just play gentle cue
+      if (
+        !incomingMsg.isOfflineCatchup &&
+        activeTabRef.current === 'students_chat' &&
+        document.visibilityState === 'visible'
+      ) {
+        if (browserNotification.isSoundEnabled()) soundEngine.playSoftClick();
         return;
       }
 
-      soundEngine.playZenChime();
       const nowTs = Date.now();
       const notif: CompanionNotification = {
-        id: `chat-msg-${incomingMsg.chatId}-${nowTs}`,
+        id: `chat-msg-${incomingMsg.chatId}-${incomingMsg.messageId}`,
         title: `💬 رسالة جديدة من ${incomingMsg.senderName}`,
         message: incomingMsg.text,
         time: incomingMsg.timestamp || 'الآن',
@@ -814,18 +957,64 @@ export default function App() {
         isRead: false,
         type: 'message',
         senderName: incomingMsg.senderName,
+        targetFriendUid: incomingMsg.senderUid || undefined,
         actionLabel: 'فتح المحادثة 💬',
         actionTab: 'students_chat',
       };
 
       addSmartNotification(notif, true);
 
-      // Send push notification if tab is hidden
-      if (document.visibilityState === 'hidden') {
-        browserNotification.sendNativeNotification(notif.title, {
+      // Send native notification if tab is hidden or caught up after reopening
+      if (document.visibilityState === 'hidden' || incomingMsg.isOfflineCatchup) {
+        void browserNotification.sendNativeNotification(notif.title, {
           body: notif.message,
-          tag: `chat-${incomingMsg.senderId}`,
+          tag: `chat-${incomingMsg.chatId}`,
           actionTab: 'students_chat',
+          data: {
+            targetFriendUid: incomingMsg.senderUid || undefined,
+            senderName: incomingMsg.senderName,
+          },
+        });
+      }
+    });
+
+    // 3. Real-time Incoming Study Group Messages from real classmates
+    unsubGroupMsgs = subscribeToIncomingStudyGroupMessages((groupMsg) => {
+      if (
+        !groupMsg.isOfflineCatchup &&
+        activeTabRef.current === 'students_chat' &&
+        document.visibilityState === 'visible'
+      ) {
+        if (browserNotification.isSoundEnabled()) soundEngine.playSoftClick();
+        return;
+      }
+
+      const nowTs = Date.now();
+      const notif: CompanionNotification = {
+        id: `group-msg-${groupMsg.groupId}-${groupMsg.messageId}`,
+        title: `👥 ${groupMsg.groupName}: ${groupMsg.senderName}`,
+        message: groupMsg.text,
+        time: groupMsg.timestamp || 'الآن',
+        createdAt: nowTs,
+        isRead: false,
+        type: 'group',
+        senderName: groupMsg.senderName,
+        targetGroupId: groupMsg.groupId,
+        actionLabel: 'فتح الفوج الدراسي',
+        actionTab: 'students_chat',
+      };
+
+      addSmartNotification(notif, true);
+
+      if (document.visibilityState === 'hidden' || groupMsg.isOfflineCatchup) {
+        void browserNotification.sendNativeNotification(notif.title, {
+          body: notif.message,
+          tag: `group-${groupMsg.groupId}`,
+          actionTab: 'students_chat',
+          data: {
+            targetGroupId: groupMsg.groupId,
+            senderName: groupMsg.senderName,
+          },
         });
       }
     });
@@ -840,6 +1029,10 @@ export default function App() {
         unsubDirectMsgs();
         unsubDirectMsgs = null;
       }
+      if (unsubGroupMsgs) {
+        unsubGroupMsgs();
+        unsubGroupMsgs = null;
+      }
     };
 
     startSync();
@@ -852,10 +1045,10 @@ export default function App() {
       window.removeEventListener('offline', stopSync);
       stopSync();
     };
-  }, [account.studentId, activeTab, addSmartNotification]);
+  }, [account.studentId, addSmartNotification]);
 
   // Trigger ephemeral sound & toast test notification (never saved into persistent notification history)
-  const handleTriggerTestNotification = useCallback(() => {
+  const handleTriggerTestNotification = useCallback((skipNative: boolean = false) => {
     const nowTs = Date.now();
     const testToast: CompanionNotification = {
       id: `ephemeral-test-${nowTs}`,
@@ -870,24 +1063,32 @@ export default function App() {
       actionTab: 'pomodoro',
     };
 
-    soundEngine.playAlertTone();
+    // Sound plays once inside RealtimeNotificationToast
     setActiveToast(testToast);
 
-    browserNotification.sendNativeNotification(testToast.title, {
-      body: testToast.message,
-      tag: 'test-demo',
-      actionTab: testToast.actionTab,
-    });
+    if (!skipNative) {
+      browserNotification.sendNativeNotification(testToast.title, {
+        body: testToast.message,
+        tag: 'test-demo',
+        actionTab: testToast.actionTab,
+      });
+    }
   }, []);
 
-  const normalizeScheduleSlotTimes = (list: ScheduleSlot[]): ScheduleSlot[] =>
-    list.map((s) => ({
+  const normalizeScheduleSlotTimes = (list: ScheduleSlot[]): ScheduleSlot[] => {
+    const pad = (t: string) => {
+      const [h, m] = t.split(':');
+      return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+    };
+    return list.map((s) => ({
       ...s,
-      time:
-        s.time && !s.time.includes('من')
-          ? s.time.replace(/(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})/, 'من $1 إلى $2')
-          : s.time,
+      time: s.time
+        ? s.time.includes('من')
+          ? s.time.replace(/\b(\d{1,2}:\d{2})\b/g, (m) => pad(m))
+          : s.time.replace(/(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})/, (_, a, b) => `من ${pad(a)} إلى ${pad(b)}`)
+        : s.time,
     }));
+  };
 
   // Schedule slots state with primary and backup storage recovery
   const [scheduleSlots, setScheduleSlots] = useState<ScheduleSlot[]>(() => {
@@ -975,12 +1176,34 @@ export default function App() {
     setNotifications((prev) =>
       prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n))
     );
-    if (notif.actionTab === 'account') {
+
+    if (notif.targetGroupId || notif.type === 'group') {
+      if (notif.targetGroupId || notif.senderName) {
+        setChatDeepLinkTarget({
+          type: 'group',
+          groupId: notif.targetGroupId,
+          name: notif.senderName,
+          nonce: Date.now(),
+        });
+      }
+    } else if (notif.targetFriendUid || (notif.actionTab === 'students_chat' && notif.senderName)) {
+      setChatDeepLinkTarget({
+        type: 'friend',
+        uid: notif.targetFriendUid,
+        name: notif.senderName,
+        nonce: Date.now(),
+      });
+    }
+
+    const resolved = resolveTargetTab(notif.actionTab);
+    if (resolved === 'account') {
       setIsAccountOpen(true);
-    } else if (notif.actionTab) {
-      setActiveTab(notif.actionTab as ActiveTab);
-    } else if (notif.type === 'friend_request' || notif.type === 'group') {
+    } else if (resolved) {
+      setActiveTab(resolved);
+    } else if (notif.type === 'friend_request') {
       setIsAccountOpen(true);
+    } else if (notif.type === 'message' || notif.type === 'group') {
+      setActiveTab('students_chat');
     } else if (notif.type === 'official') {
       setActiveTab('notifications');
     } else {
@@ -1034,14 +1257,14 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-28 md:pb-16 space-y-4">
-        {/* Compact In-Space Sub-Navigation (shown only for Study / Path / Tools spaces) */}
+        {/* Compact In-Space Underline Sub-Navigation (shown only for Study / Path / Tools spaces) */}
         {(() => {
           const space = getSpaceForTab(activeTab);
           if (!space || space.tabs.length <= 1) return null;
           return (
             <nav
               aria-label={`أقسام ${space.label}`}
-              className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-stone-900 border border-slate-200 dark:border-stone-800 overflow-x-auto w-full sm:w-fit"
+              className="flex items-center gap-1 border-b border-slate-200 dark:border-stone-800 overflow-x-auto scrollbar-none -mt-1"
             >
               {space.tabs.map((item) => {
                 const isSubActive = activeTab === item.id;
@@ -1051,10 +1274,10 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
                     aria-current={isSubActive ? 'page' : undefined}
-                    className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    className={`min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
                       isSubActive
-                        ? 'bg-white dark:bg-stone-800 text-teal-700 dark:text-teal-300 shadow-xs'
-                        : 'text-slate-600 dark:text-stone-400 hover:text-slate-900 dark:hover:text-stone-100'
+                        ? 'border-teal-600 dark:border-teal-400 text-teal-700 dark:text-teal-300'
+                        : 'border-transparent text-slate-500 dark:text-stone-400 hover:text-slate-900 dark:hover:text-stone-100'
                     }`}
                   >
                     {item.label}
@@ -1137,7 +1360,8 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
                   setActiveTab(tab as ActiveTab);
                 }
               }}
-              onTriggerTestNotification={handleTriggerTestNotification}
+              onTriggerTestNotification={() => handleTriggerTestNotification(false)}
+              onOpenNotifSettings={() => setIsNotifSettingsOpen(true)}
             />
           )}
 
@@ -1147,6 +1371,7 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
             account={account}
             currentStream={currentStream}
             currentAcademicYear={currentAcademicYear}
+            initialChatTarget={chatDeepLinkTarget}
             onOpenAccountModal={() => setIsAccountOpen(true)}
           />
         )}
@@ -1200,6 +1425,20 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
               handleAskAIAboutLesson(unitTitle, subName);
             }}
             onGoToTrimesters={() => setActiveTab('trimesters')}
+            onOpenCheatsheetForSubject={(subjectName: string) => {
+              setNotebookSubTab('cheatsheets');
+              setNotebookSubTabTrigger((n) => n + 1);
+              setNotebookInitialSubject(subjectName);
+              setNotebookSubjectTrigger((n) => n + 1);
+              setActiveTab('files');
+            }}
+            onOpenFlashcardsForSubject={(subjectName: string) => {
+              setNotebookSubTab('flashcards');
+              setNotebookSubTabTrigger((n) => n + 1);
+              setNotebookInitialSubject(subjectName);
+              setNotebookSubjectTrigger((n) => n + 1);
+              setActiveTab('files');
+            }}
             onShareToChat={(shareText: string) => {
               navigator.clipboard?.writeText(shareText);
               setActiveTab('students_chat');
@@ -1226,6 +1465,9 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
             techBranch={techBranch}
             initialSubTab={notebookSubTab}
             subTabTrigger={notebookSubTabTrigger}
+            initialSubjectName={notebookInitialSubject}
+            subjectJumpTrigger={notebookSubjectTrigger}
+            onAskAIAboutLesson={handleAskAIAboutLesson}
           />
         )}
 
@@ -1345,7 +1587,7 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
               onClose={() => setIsNotifSettingsOpen(false)}
               studentName={account.name}
               currentStream={currentStream}
-              onTriggerTestOpen={handleTriggerTestNotification}
+              onTriggerTestOpen={() => handleTriggerTestNotification(true)}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1384,32 +1626,25 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
               className="text-teal-700 dark:text-teal-300 hover:underline transition cursor-pointer font-bold flex items-center gap-1"
             >
               <HelpCircle className="w-3.5 h-3.5" />
-              <span>دليل ومقدمة التطبيق</span>
+              <span>دليل التطبيق</span>
             </button>
             <button
               onClick={() => setIsAccountOpen(true)}
               className="hover:text-teal-600 dark:hover:text-teal-400 transition cursor-pointer font-bold"
             >
-              بطاقتي ومعرف الـ <bdi>ID</bdi>
+              بطاقتي (<bdi>ID</bdi>)
             </button>
             <button
               onClick={() => setActiveTab('curriculum')}
               className="hover:text-teal-600 dark:hover:text-teal-400 transition cursor-pointer"
             >
-              محاور المنهاج 🇩🇿
+              المنهاج
             </button>
-            <button
-              onClick={() => setActiveTab('ai_assistant')}
-              className="hover:text-teal-600 dark:hover:text-teal-400 transition cursor-pointer"
-            >
-              الذكاء الاصطناعي
-            </button>
-
             <button
               onClick={() => setActiveTab('files')}
               className="hover:text-teal-600 dark:hover:text-teal-400 transition cursor-pointer"
             >
-              ملفات <bdi>PDF</bdi>
+              الملخصات و<bdi>PDF</bdi>
             </button>
             <button
               onClick={() => setIsBreathingOpen(true)}
@@ -1418,17 +1653,11 @@ ${unitTitle ? `- الوحدة: ${unitTitle}` : ''}
               تمرين التنفس
             </button>
             <button
-              onClick={() => setIsOnboardingOpen(true)}
-              className="hover:text-teal-600 dark:hover:text-teal-400 transition cursor-pointer font-bold"
-            >
-              دليل المنصّة
-            </button>
-            <button
               onClick={() => setActiveTab('dedication')}
-              className="text-amber-600 dark:text-amber-300 hover:underline transition cursor-pointer font-bold flex items-center gap-1"
+              className="text-amber-700 dark:text-amber-300 hover:underline transition cursor-pointer font-bold flex items-center gap-1"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>المطور (<bdi>MOHAMED AMIN</bdi>) • الإهداء والدعاء</span>
+              <span>المطور (<bdi>MOHAMED AMIN</bdi>) · الإهداء</span>
             </button>
           </div>
         </div>

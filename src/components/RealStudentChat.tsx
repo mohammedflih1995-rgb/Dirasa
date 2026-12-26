@@ -35,9 +35,7 @@ import {
   Zap,
   Edit3,
   LogOut,
-  ShieldAlert,
   Ban,
-  Flag,
 } from 'lucide-react';
 import {
   RealFriend,
@@ -72,7 +70,7 @@ import { startVoiceRecognition, requestMicrophonePermission } from '../utils/tea
 import { sanitizeSafeUrl, sanitizeSafeAudioUrl } from '../utils/urlSafety';
 import { setActivityMetric } from '../utils/activityTracker';
 import { MathRenderer } from './MathRenderer';
-import { ReportBlockModal, ReportTarget } from './ReportBlockModal';
+import { BlockUserModal, BlockTarget } from './BlockUserModal';
 
 const MAX_IMAGE_DIMENSION = 1280;
 const IMAGE_JPEG_QUALITY = 0.7;
@@ -362,11 +360,20 @@ const TextMessageSpeechBar: React.FC<{
   );
 };
 
+export interface ChatDeepLinkTarget {
+  type: 'friend' | 'group';
+  uid?: string;
+  groupId?: string;
+  name?: string;
+  nonce: number;
+}
+
 interface RealStudentChatProps {
   account: UserAccount;
   currentStream: StreamType;
   currentAcademicYear: AcademicYearType;
   onOpenAccountModal?: () => void;
+  initialChatTarget?: ChatDeepLinkTarget | null;
 }
 
 const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
@@ -374,11 +381,18 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
   currentStream,
   currentAcademicYear,
   onOpenAccountModal,
+  initialChatTarget,
 }) => {
   // Navigation tabs within chat: 'friend' | 'group' | 'ai'
   const [activeChatType, setActiveChatType] = useState<'friend' | 'group'>('friend');
   const [selectedFriend, setSelectedFriend] = useState<RealFriend | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<RealStudyGroup | null>(null);
+  const selectedGroupIdRef = useRef<string | null>(null);
+  const appliedTargetNonceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    selectedGroupIdRef.current = selectedGroup?.id || null;
+  }, [selectedGroup?.id]);
 
   // Extended Conversation Session Life (> 2 hours active session guarantee - 24 hours lifespan)
   useEffect(() => {
@@ -424,7 +438,7 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
   const [groups, setGroups] = useState<RealStudyGroup[]>([]);
   const [loadingFriends, setLoadingFriends] = useState(true);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
-  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [blockTarget, setBlockTarget] = useState<BlockTarget | null>(null);
 
   useEffect(() => {
     const unsub = subscribeToBlockedUsers((list) => setBlockedUsers(list));
@@ -859,21 +873,47 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
     return () => unsub();
   }, [account.studentId]);
 
-  // 2. Subscribe to Study Groups
+  // 2. Subscribe to Study Groups (kept alive across group switches via ref!)
   useEffect(() => {
     if (!account.studentId) return;
 
     const unsub = subscribeToStudyGroups(account.studentId, (list) => {
       setGroups(list);
       setActivityMetric('groupsJoined', list.length, 'max');
-      if (selectedGroup) {
-        const updated = list.find((g) => g.id === selectedGroup.id);
+      const curGroupId = selectedGroupIdRef.current;
+      if (curGroupId) {
+        const updated = list.find((g) => g.id === curGroupId);
         if (updated) setSelectedGroup(updated);
       }
     });
 
     return () => unsub();
-  }, [account.studentId, selectedGroup?.id]);
+  }, [account.studentId]);
+
+  // 2-b. Deep-link straight to the friend or group from a tapped notification
+  useEffect(() => {
+    if (!initialChatTarget || appliedTargetNonceRef.current === initialChatTarget.nonce) return;
+
+    if (initialChatTarget.type === 'group' && initialChatTarget.groupId) {
+      const targetGroup = groups.find((g) => g.id === initialChatTarget.groupId);
+      if (targetGroup) {
+        appliedTargetNonceRef.current = initialChatTarget.nonce;
+        setActiveChatType('group');
+        setSelectedGroup(targetGroup);
+      }
+    } else if (initialChatTarget.type === 'friend') {
+      const targetFriend = friends.find(
+        (f) =>
+          (initialChatTarget.uid && f.uid === initialChatTarget.uid) ||
+          (initialChatTarget.name && f.name === initialChatTarget.name)
+      );
+      if (targetFriend) {
+        appliedTargetNonceRef.current = initialChatTarget.nonce;
+        setActiveChatType('friend');
+        setSelectedFriend(targetFriend);
+      }
+    }
+  }, [initialChatTarget, friends, groups]);
 
   // 3. Subscribe to 1-on-1 Direct Chat Messages with the Selected Friend
   useEffect(() => {
@@ -1328,25 +1368,25 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setReportTarget({
-                          type: 'user',
-                          id: selectedFriend.uid || selectedFriend.studentId || '',
-                          uid: selectedFriend.uid,
-                          studentId: selectedFriend.studentId,
-                          name: selectedFriend.name,
-                        })
-                      }
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 text-[11px] font-bold transition cursor-pointer"
-                      title="الإبلاغ عن هذا المستخدم أو حظره"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">إبلاغ / حظر</span>
-                    </button>
-                  </div>
+                  {selectedFriend.uid && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBlockTarget({
+                            uid: selectedFriend.uid,
+                            studentId: selectedFriend.studentId,
+                            name: selectedFriend.name,
+                          })
+                        }
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 text-[11px] font-bold transition cursor-pointer"
+                        title="حظر هذا المستخدم"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">حظر</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Messages Body */}
@@ -1403,24 +1443,22 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
                                   <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
-                            ) : (
+                            ) : msg.senderUid ? (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setReportTarget({
-                                    type: 'message',
-                                    id: msg.id,
+                                  setBlockTarget({
                                     uid: msg.senderUid,
                                     studentId: msg.senderId,
                                     name: msg.senderName,
                                   })
                                 }
                                 className="p-1 text-slate-400 hover:text-rose-500 opacity-0 group-hover:opacity-100 transition cursor-pointer"
-                                title="الإبلاغ عن هذه الرسالة"
+                                title="حظر المرسل"
                               >
-                                <Flag className="w-3 h-3" />
+                                <Ban className="w-3 h-3" />
                               </button>
-                            )}
+                            ) : null}
                           </div>
                           <div
                             className={`max-w-[85%] sm:max-w-[75%] rounded-2xl p-3 sm:p-3.5 text-xs sm:text-sm leading-relaxed shadow-xs transition-all ${
@@ -1819,24 +1857,22 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
                                 <Trash2 className="w-3 h-3" />
                               </button>
                             </div>
-                          ) : (
+                          ) : msg.senderUid ? (
                             <button
                               type="button"
                               onClick={() =>
-                                setReportTarget({
-                                  type: 'message',
-                                  id: msg.id,
+                                setBlockTarget({
                                   uid: msg.senderUid,
                                   studentId: msg.senderStudentId,
                                   name: msg.senderName,
                                 })
                               }
                               className="p-1 text-slate-400 hover:text-rose-500 opacity-0 group-hover:opacity-100 transition cursor-pointer"
-                              title="الإبلاغ عن هذه الرسالة أو حظر المرسل"
+                              title="حظر المرسل"
                             >
-                              <Flag className="w-3 h-3" />
+                              <Ban className="w-3 h-3" />
                             </button>
-                          )}
+                          ) : null}
                         </div>
                         <div
                           className={`max-w-[85%] sm:max-w-[75%] rounded-2xl p-3 sm:p-3.5 text-xs sm:text-sm leading-relaxed shadow-xs transition-all ${
@@ -2341,11 +2377,10 @@ const RealStudentChatInner: React.FC<RealStudentChatProps> = ({
           </div>
         </div>
       )}
-      {/* Report & Block Modal */}
-      <ReportBlockModal
-        target={reportTarget}
-        reporterStudentId={normalizedStudentId}
-        onClose={() => setReportTarget(null)}
+      {/* Block User Modal */}
+      <BlockUserModal
+        target={blockTarget}
+        onClose={() => setBlockTarget(null)}
         onBlocked={(blockedUid) => {
           if (selectedFriend?.uid === blockedUid) {
             setSelectedFriend(null);

@@ -44,7 +44,7 @@ import { ScheduleSlot, StreamType } from '../types';
 import { soundEngine } from '../utils/audio';
 import { browserNotification } from '../utils/browserNotification';
 import { spacedRepetitionService } from '../utils/spacedRepetitionService';
-import { saveScheduleSlotsToDb, subscribeToScheduleSlots } from '../services/firestoreService';
+import { saveScheduleSlotsToDb } from '../services/firestoreService';
 import { authFetch, AUTH_ERROR_MESSAGE } from '../utils/authFetch';
 import { getActivityStats, incrementActivity } from '../utils/activityTracker';
 
@@ -77,12 +77,26 @@ interface TimePeriod {
   recommendedCategory: string;
 }
 
+const padClockTime = (raw: string): string => {
+  const parts = raw.split(':');
+  if (parts.length !== 2) return raw;
+  return `${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
+};
+
+const extractStartTime = (timeStr: string): string => {
+  if (!timeStr) return '';
+  const match = timeStr.match(/(\d{1,2}:\d{2})/);
+  return match ? padClockTime(match[1]) : '';
+};
+
 export const formatTimeDisplay = (time: string): string => {
   if (!time) return '';
-  if (time.includes('من') && time.includes('إلى')) return time;
+  if (time.includes('من') && time.includes('إلى')) {
+    return time.replace(/\b(\d{1,2}:\d{2})\b/g, (m) => padClockTime(m));
+  }
   const match = time.match(/(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})/);
   if (match) {
-    return `من ${match[1]} إلى ${match[2]}`;
+    return `من ${padClockTime(match[1])} إلى ${padClockTime(match[2])}`;
   }
   return time;
 };
@@ -136,18 +150,23 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
 
   // Active Session Alert Modal State (when a session starts)
   const [activeTriggeredSlot, setActiveTriggeredSlot] = useState<ScheduleSlot | null>(null);
-  const lastTriggeredSlotRef = useRef<string | null>(null);
+  const triggeredSlotKeysRef = useRef<Set<string>>(new Set());
+  const scheduledAlarmIdsRef = useRef<Set<string>>(new Set());
+  const testCountdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Real-time Firestore sync for user schedule slots
   useEffect(() => {
-    const unsub = subscribeToScheduleSlots((cloudSlots) => {
-      if (cloudSlots && cloudSlots.length > 0) {
-        setSlots(cloudSlots);
-        setIsCloudSynced(true);
+    return () => {
+      if (testCountdownIntervalRef.current) {
+        clearInterval(testCountdownIntervalRef.current);
+        testCountdownIntervalRef.current = null;
       }
-    });
-    return () => unsub();
-  }, [setSlots]);
+    };
+  }, []);
+
+  // Note: real-time Firestore schedule sync is managed centrally in App.tsx to avoid duplicate listeners.
+  useEffect(() => {
+    if (slots.length > 0) setIsCloudSynced(true);
+  }, [slots.length]);
 
   // Form states for adding custom session
   const [newDay, setNewDay] = useState<ScheduleSlot['day']>('السبت');
@@ -234,15 +253,21 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
 
   // Toggle alarm for specific slot
   const handleToggleSlotAlarm = (id: string) => {
+    let nextVal = true;
     const updated = slots.map((s) => {
       if (s.id === id) {
-        const nextVal = s.alarmEnabled === false ? true : false;
+        nextVal = s.alarmEnabled === false ? true : false;
         return { ...s, alarmEnabled: nextVal };
       }
       return s;
     });
     persistSlots(updated, false);
     soundEngine.playSoftClick();
+    if (nextVal && browserNotification.getPermission() === 'default') {
+      browserNotification.requestPermission().catch(() => {});
+    }
+    setAlarmTestMessage(nextVal ? '🔔 تم تفعيل منبه هذه الحصة بنجاح.' : '🔕 تم إيقاف منبه هذه الحصة.');
+    setTimeout(() => setAlarmTestMessage(null), 3000);
   };
 
   // Delete slot
@@ -285,6 +310,15 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
       localStorage.setItem('taleb_master_alarms', newVal ? 'true' : 'false');
     } catch {}
     soundEngine.playSoftClick();
+    if (newVal && browserNotification.getPermission() === 'default') {
+      browserNotification.requestPermission().catch(() => {});
+    }
+    setAlarmTestMessage(
+      newVal
+        ? '🔔 تم تفعيل جميع منبهات الجدول الدراسي.'
+        : '🔕 تم كتم جميع منبهات الجدول مؤقتاً.'
+    );
+    setTimeout(() => setAlarmTestMessage(null), 3000);
   };
 
   // Immediate Test Alarm trigger
@@ -310,37 +344,45 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
     setTimeout(() => setAlarmTestMessage(null), 5000);
   };
 
-  // Live 5-Second Test Alarm Countdown (Requested by user)
+  // Live 5-Second Test Alarm Countdown (side effects kept strictly outside setState updater!)
   const handleStartTestCountdown = () => {
+    if (testCountdownIntervalRef.current) {
+      clearInterval(testCountdownIntervalRef.current);
+      testCountdownIntervalRef.current = null;
+    }
     soundEngine.playSoftClick();
-    setTestCountdown(5);
-    const interval = setInterval(() => {
-      setTestCountdown((prev) => {
-        if (prev === null || prev <= 1) {
-          clearInterval(interval);
-          soundEngine.playAlarm();
-          browserNotification.sendNativeNotification('🔔 رنين منبه الحصة الدراسية الآن!', {
-            body: 'حان موعد بدء جلسة: الرياضيات - حل مسائل الدوال! استعد وجهز كراسك وابدأ بالبسملة 🚀',
-            tag: 'test-schedule-alarm',
-          });
-          setActiveTriggeredSlot({
-            id: 'test-countdown-slot',
-            day: 'السبت',
-            time: 'الآن',
-            subject: 'الرياضيات',
-            topic: 'حل مسائل الدوال الشاملة وتطبيقات البكالوريا',
-            color: 'bg-teal-500',
-            isCompleted: false,
-            alarmEnabled: true,
-            sessionType: 'exercise',
-            notes: 'تجربة حية لمنبه الحصة الدراسية بعد انتهاء العد التنازلي',
-          });
-          setAlarmTestMessage('🔔 انطلق المنبه بنجاح بعد العد التنازلي! صوت التنبيه المدرسي يعمل بنقاء تام.');
-          setTimeout(() => setAlarmTestMessage(null), 6000);
-          return null;
+    let remaining = 5;
+    setTestCountdown(remaining);
+    testCountdownIntervalRef.current = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        if (testCountdownIntervalRef.current) {
+          clearInterval(testCountdownIntervalRef.current);
+          testCountdownIntervalRef.current = null;
         }
-        return prev - 1;
-      });
+        setTestCountdown(null);
+        soundEngine.playAlarm();
+        browserNotification.sendNativeNotification('🔔 رنين منبه الحصة الدراسية الآن!', {
+          body: 'حان موعد بدء جلسة: الرياضيات - حل مسائل الدوال! استعد وجهز كراسك وابدأ بالبسملة 🚀',
+          tag: 'test-schedule-alarm',
+        });
+        setActiveTriggeredSlot({
+          id: 'test-countdown-slot',
+          day: 'السبت',
+          time: 'الآن',
+          subject: 'الرياضيات',
+          topic: 'حل مسائل الدوال الشاملة وتطبيقات البكالوريا',
+          color: 'bg-teal-500',
+          isCompleted: false,
+          alarmEnabled: true,
+          sessionType: 'exercise',
+          notes: 'تجربة حية لمنبه الحصة الدراسية بعد انتهاء العد التنازلي',
+        });
+        setAlarmTestMessage('🔔 انطلق المنبه بنجاح بعد العد التنازلي! صوت التنبيه المدرسي يعمل بنقاء تام.');
+        setTimeout(() => setAlarmTestMessage(null), 6000);
+        return;
+      }
+      setTestCountdown(remaining);
     }, 1000);
   };
 
@@ -393,41 +435,135 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
     }
   };
 
+  // Parse real schedule slots from AI-generated markdown text
+  const parseScheduleTextToSlots = (rawText: string, timestamp: number): ScheduleSlot[] => {
+    if (!rawText) return [];
+    const lines = rawText.split(/\r?\n/);
+    const dayAliases: Array<{ key: ScheduleSlot['day']; patterns: RegExp[] }> = [
+      { key: 'السبت', patterns: [/السبت/] },
+      { key: 'الأحد', patterns: [/الأحد|الاحد/] },
+      { key: 'الإثنين', patterns: [/الإثنين|الاثنين|إثنين|اثنين/] },
+      { key: 'الثلاثاء', patterns: [/الثلاثاء/] },
+      { key: 'الأربعاء', patterns: [/الأربعاء|الاربعاء/] },
+      { key: 'الخميس', patterns: [/الخميس/] },
+      { key: 'الجمعة', patterns: [/الجمعة/] },
+    ];
+    const palette = [
+      { match: /رياضيات/i, color: 'bg-teal-500' },
+      { match: /فيزياء|فيزيائية/i, color: 'bg-blue-500' },
+      { match: /علوم\s*طبيع|طبيعة|حياة/i, color: 'bg-cyan-500' },
+      { match: /إسلامي|اسلامي|شريع/i, color: 'bg-emerald-500' },
+      { match: /تاريخ|جغرافيا|اجتماعيات/i, color: 'bg-amber-500' },
+      { match: /فلسف/i, color: 'bg-rose-500' },
+      { match: /فرنسي|إنجليزي|انجليزي|إسباني|ألماني|إيطالي|لغات|french|english/i, color: 'bg-indigo-500' },
+      { match: /عربي|أدب/i, color: 'bg-emerald-500' },
+      { match: /تسيير|محاسب|اقتصاد|قانون/i, color: 'bg-amber-500' },
+      { match: /هندس|تكنولوج|ميكانيك|كهربائ|مدني|طرائق/i, color: 'bg-blue-500' },
+      { match: /اختبار|امتحان|تجريبي/i, color: 'bg-rose-600' },
+    ];
+
+    const inferColor = (text: string) => palette.find((p) => p.match.test(text))?.color || 'bg-teal-500';
+    const inferSessionType = (text: string): ScheduleSlot['sessionType'] => {
+      if (/اختبار|امتحان|تجريبي|تقييمي/.test(text)) return 'exam';
+      if (/حفظ|مصطلحات|تواريخ|مقالة|إسلامي/.test(text)) return 'memorization';
+      if (/تمرين|تمارين|مسائل|حل|تطبيق/.test(text)) return 'exercise';
+      return 'revision';
+    };
+
+    const parsed: ScheduleSlot[] = [];
+    let currentDay: ScheduleSlot['day'] | null = null;
+
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/[*#_`>|]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!line) continue;
+
+      const matchedDay = dayAliases.find((d) => d.patterns.some((re) => re.test(line)));
+      const timeMatch = line.match(/(\d{1,2}:\d{2})\s*(?:[-–—]|إلى|الى|to)\s*(\d{1,2}:\d{2})/i);
+
+      if (matchedDay && !timeMatch && line.length <= 75) {
+        currentDay = matchedDay.key;
+        continue;
+      }
+
+      if (timeMatch) {
+        const day = matchedDay?.key || currentDay;
+        if (!day) continue;
+        const formattedTime = `من ${padClockTime(timeMatch[1])} إلى ${padClockTime(timeMatch[2])}`;
+
+        // Strip time range, day prefix, and list bullets/emojis to isolate subject + topic
+        let rest = line
+          .replace(timeMatch[0], '')
+          .replace(matchedDay ? matchedDay.patterns[0] : /$^/, '')
+          .replace(/^(من|إلى|الى)\s+/g, '')
+          .replace(/^[-•·:،\s]+/, '')
+          .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+          .trim();
+
+        if (!rest || rest.length < 2) continue;
+
+        const sepSplit = rest.split(/\s*[:\-–—]\s*/);
+        const rawSubject = (sepSplit[0] || rest).trim().slice(0, 48);
+        const rawTopic = (sepSplit.slice(1).join(' - ') || rawSubject).trim().slice(0, 140);
+        if (!rawSubject) continue;
+
+        parsed.push({
+          id: `ai-${timestamp}-${parsed.length + 1}`,
+          day,
+          time: formattedTime,
+          subject: rawSubject,
+          topic: rawTopic,
+          color: inferColor(`${rawSubject} ${rawTopic}`),
+          isCompleted: false,
+          alarmEnabled: !/راحة|استراحة/.test(`${rawSubject} ${rawTopic}`),
+          sessionType: inferSessionType(`${rawSubject} ${rawTopic}`),
+        });
+      }
+    }
+
+    return parsed.slice(0, 42);
+  };
+
   // Apply the analyzed school schedule to the student's weekly study planner
   const handleApplyAnalyzedSchedule = () => {
-    let generatedSlots: ScheduleSlot[] = [];
     const timestamp = Date.now();
+    const parsedFromAi = generatedScheduleText
+      ? parseScheduleTextToSlots(generatedScheduleText, timestamp)
+      : [];
 
-    if (currentStream === 'scientific') {
-      generatedSlots = [
-        { id: `auto-${timestamp}-1`, day: 'السبت', time: 'من 08:30 إلى 11:30', subject: 'الرياضيات', topic: 'حل مسائل الدوال والمتتاليات الشاملة', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-2`, day: 'السبت', time: 'من 14:30 إلى 17:00', subject: 'العلوم الفيزيائية', topic: 'المتابعة الزمنية والتحولات النووية', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-3`, day: 'السبت', time: 'من 17:30 إلى 19:30', subject: 'اللغة الفرنسية', topic: 'Le texte d’histoire: visée communicative', color: 'bg-indigo-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
-        { id: `auto-${timestamp}-4`, day: 'السبت', time: 'من 20:30 إلى 22:30', subject: 'علوم الطبيعة والحياة', topic: 'تركيب البروتين وتطبيقات الاستدلال العلمي', color: 'bg-cyan-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-5`, day: 'الأحد', time: 'من 17:30 إلى 19:30', subject: 'التاريخ والجغرافيا', topic: 'حفظ وتثبيت معايير تشكل العالم والمصطلحات', color: 'bg-amber-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
-        { id: `auto-${timestamp}-6`, day: 'الأحد', time: 'من 20:30 إلى 22:30', subject: 'الرياضيات', topic: 'تطبيقات وتمارين مدمجة بعد الدوام المدرسي', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-7`, day: 'الإثنين', time: 'من 17:30 إلى 19:30', subject: 'العلوم الإسلامية', topic: 'حفظ مقاصد الشريعة والعقيدة وأحكام المعاملات', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
-        { id: `auto-${timestamp}-8`, day: 'الإثنين', time: 'من 20:30 إلى 22:30', subject: 'العلوم الفيزيائية', topic: 'تمارين ثنائي القطب RC و RL', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-9`, day: 'الثلاثاء', time: 'من 14:30 إلى 17:00', subject: 'علوم الطبيعة والحياة', topic: 'حل موضوع نموذجي في المناعة والإنزيمات', color: 'bg-cyan-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-10`, day: 'الثلاثاء', time: 'من 20:30 إلى 22:30', subject: 'الفلسفة', topic: 'منهجية المقال الفلسفي والمشكلة والإشكالية', color: 'bg-rose-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
-        { id: `auto-${timestamp}-11`, day: 'الأربعاء', time: 'من 17:30 إلى 19:30', subject: 'اللغة الإنجليزية', topic: 'Ethics in Business / Astronomy grammar', color: 'bg-indigo-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
-        { id: `auto-${timestamp}-12`, day: 'الأربعاء', time: 'من 20:30 إلى 22:30', subject: 'الرياضيات', topic: 'مسائل البكالوريا السابقة تحت الوقت المحدد', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exam' },
-        { id: `auto-${timestamp}-13`, day: 'الخميس', time: 'من 17:30 إلى 19:30', subject: 'اللغة العربية', topic: 'تحليل نص أدبي والتقويم النقدي والبلاغة', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
-        { id: `auto-${timestamp}-14`, day: 'الخميس', time: 'من 20:30 إلى 22:30', subject: 'العلوم الفيزيائية', topic: 'ميكانيك نيوتن وحركة الكواكب والأقمار', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-15`, day: 'الجمعة', time: 'من 08:30 إلى 11:30', subject: 'امتحان تجريبي', topic: 'حل موضوع بكالوريا دورة سابقة كامل', color: 'bg-rose-600', isCompleted: false, alarmEnabled: true, sessionType: 'exam' },
-        { id: `auto-${timestamp}-16`, day: 'الجمعة', time: 'من 16:00 إلى 18:00', subject: 'مراجعة الأخطاء', topic: 'كراس الأخطاء وتثبيت القوانين للأسبوع الجديد', color: 'bg-slate-500', isCompleted: false, alarmEnabled: false, sessionType: 'revision' },
-      ];
-    } else {
-      generatedSlots = [
-        { id: `auto-${timestamp}-1`, day: 'السبت', time: 'من 08:30 إلى 11:30', subject: 'المادة الأساسية', topic: 'حل مسائل وتمارين معتمدة في البكالوريا', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-2`, day: 'السبت', time: 'من 14:30 إلى 17:00', subject: 'المادة التخصصية', topic: 'تطبيقات وتمارين المحور الأول والثاني', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
-        { id: `auto-${timestamp}-3`, day: 'الأحد', time: 'من 17:30 إلى 19:30', subject: 'العلوم الإسلامية', topic: 'حفظ وتثبيت المصادر والمقاصد', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
-        { id: `auto-${timestamp}-4`, day: 'الإثنين', time: 'من 17:30 إلى 19:30', subject: 'التاريخ والجغرافيا', topic: 'حفظ التواريخ والمصطلحات والخرائط', color: 'bg-amber-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
-        { id: `auto-${timestamp}-5`, day: 'الثلاثاء', time: 'من 14:30 إلى 17:00', subject: 'الفلسفة', topic: 'تحليل وتفكيك المقالات بالمنهجية الرسمية', color: 'bg-rose-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
-        { id: `auto-${timestamp}-6`, day: 'الأربعاء', time: 'من 17:30 إلى 19:30', subject: 'اللغات الأجنبية', topic: 'قواعد اللغة ومنهجية التلخيص', color: 'bg-indigo-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
-        { id: `auto-${timestamp}-7`, day: 'الخميس', time: 'من 17:30 إلى 19:30', subject: 'اللغة العربية', topic: 'النصوص والبلاغة والقواعد', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
-        { id: `auto-${timestamp}-8`, day: 'الجمعة', time: 'من 09:00 إلى 11:30', subject: 'امتحان تجريبي', topic: 'حل موضوع شامل في مادة أساسية', color: 'bg-rose-600', isCompleted: false, alarmEnabled: true, sessionType: 'exam' },
-      ];
+    let generatedSlots: ScheduleSlot[] = parsedFromAi;
+
+    if (generatedSlots.length === 0) {
+      if (currentStream === 'scientific') {
+        generatedSlots = [
+          { id: `auto-${timestamp}-1`, day: 'السبت', time: 'من 08:30 إلى 11:30', subject: 'الرياضيات', topic: 'حل مسائل الدوال والمتتاليات الشاملة', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-2`, day: 'السبت', time: 'من 14:30 إلى 17:00', subject: 'العلوم الفيزيائية', topic: 'المتابعة الزمنية والتحولات النووية', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-3`, day: 'السبت', time: 'من 17:30 إلى 19:30', subject: 'اللغة الفرنسية', topic: 'Le texte d’histoire: visée communicative', color: 'bg-indigo-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
+          { id: `auto-${timestamp}-4`, day: 'السبت', time: 'من 20:30 إلى 22:30', subject: 'علوم الطبيعة والحياة', topic: 'تركيب البروتين وتطبيقات الاستدلال العلمي', color: 'bg-cyan-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-5`, day: 'الأحد', time: 'من 17:30 إلى 19:30', subject: 'التاريخ والجغرافيا', topic: 'حفظ وتثبيت معايير تشكل العالم والمصطلحات', color: 'bg-amber-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
+          { id: `auto-${timestamp}-6`, day: 'الأحد', time: 'من 20:30 إلى 22:30', subject: 'الرياضيات', topic: 'تطبيقات وتمارين مدمجة بعد الدوام المدرسي', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-7`, day: 'الإثنين', time: 'من 17:30 إلى 19:30', subject: 'العلوم الإسلامية', topic: 'حفظ مقاصد الشريعة والعقيدة وأحكام المعاملات', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
+          { id: `auto-${timestamp}-8`, day: 'الإثنين', time: 'من 20:30 إلى 22:30', subject: 'العلوم الفيزيائية', topic: 'تمارين ثنائي القطب RC و RL', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-9`, day: 'الثلاثاء', time: 'من 14:30 إلى 17:00', subject: 'علوم الطبيعة والحياة', topic: 'حل موضوع نموذجي في المناعة والإنزيمات', color: 'bg-cyan-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-10`, day: 'الثلاثاء', time: 'من 20:30 إلى 22:30', subject: 'الفلسفة', topic: 'منهجية المقال الفلسفي والمشكلة والإشكالية', color: 'bg-rose-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
+          { id: `auto-${timestamp}-11`, day: 'الأربعاء', time: 'من 17:30 إلى 19:30', subject: 'اللغة الإنجليزية', topic: 'Ethics in Business / Astronomy grammar', color: 'bg-indigo-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
+          { id: `auto-${timestamp}-12`, day: 'الأربعاء', time: 'من 20:30 إلى 22:30', subject: 'الرياضيات', topic: 'مسائل البكالوريا السابقة تحت الوقت المحدد', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exam' },
+          { id: `auto-${timestamp}-13`, day: 'الخميس', time: 'من 17:30 إلى 19:30', subject: 'اللغة العربية', topic: 'تحليل نص أدبي والتقويم النقدي والبلاغة', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
+          { id: `auto-${timestamp}-14`, day: 'الخميس', time: 'من 20:30 إلى 22:30', subject: 'العلوم الفيزيائية', topic: 'ميكانيك نيوتن وحركة الكواكب والأقمار', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-15`, day: 'الجمعة', time: 'من 08:30 إلى 11:30', subject: 'امتحان تجريبي', topic: 'حل موضوع بكالوريا دورة سابقة كامل', color: 'bg-rose-600', isCompleted: false, alarmEnabled: true, sessionType: 'exam' },
+          { id: `auto-${timestamp}-16`, day: 'الجمعة', time: 'من 16:00 إلى 18:00', subject: 'مراجعة الأخطاء', topic: 'كراس الأخطاء وتثبيت القوانين للأسبوع الجديد', color: 'bg-slate-500', isCompleted: false, alarmEnabled: false, sessionType: 'revision' },
+        ];
+      } else {
+        generatedSlots = [
+          { id: `auto-${timestamp}-1`, day: 'السبت', time: 'من 08:30 إلى 11:30', subject: 'المادة الأساسية', topic: 'حل مسائل وتمارين معتمدة في البكالوريا', color: 'bg-teal-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-2`, day: 'السبت', time: 'من 14:30 إلى 17:00', subject: 'المادة التخصصية', topic: 'تطبيقات وتمارين المحور الأول والثاني', color: 'bg-blue-500', isCompleted: false, alarmEnabled: true, sessionType: 'exercise' },
+          { id: `auto-${timestamp}-3`, day: 'الأحد', time: 'من 17:30 إلى 19:30', subject: 'العلوم الإسلامية', topic: 'حفظ وتثبيت المصادر والمقاصد', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
+          { id: `auto-${timestamp}-4`, day: 'الإثنين', time: 'من 17:30 إلى 19:30', subject: 'التاريخ والجغرافيا', topic: 'حفظ التواريخ والمصطلحات والخرائط', color: 'bg-amber-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
+          { id: `auto-${timestamp}-5`, day: 'الثلاثاء', time: 'من 14:30 إلى 17:00', subject: 'الفلسفة', topic: 'تحليل وتفكيك المقالات بالمنهجية الرسمية', color: 'bg-rose-500', isCompleted: false, alarmEnabled: true, sessionType: 'memorization' },
+          { id: `auto-${timestamp}-6`, day: 'الأربعاء', time: 'من 17:30 إلى 19:30', subject: 'اللغات الأجنبية', topic: 'قواعد اللغة ومنهجية التلخيص', color: 'bg-indigo-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
+          { id: `auto-${timestamp}-7`, day: 'الخميس', time: 'من 17:30 إلى 19:30', subject: 'اللغة العربية', topic: 'النصوص والبلاغة والقواعد', color: 'bg-emerald-500', isCompleted: false, alarmEnabled: true, sessionType: 'revision' },
+          { id: `auto-${timestamp}-8`, day: 'الجمعة', time: 'من 09:00 إلى 11:30', subject: 'امتحان تجريبي', topic: 'حل موضوع شامل في مادة أساسية', color: 'bg-rose-600', isCompleted: false, alarmEnabled: true, sessionType: 'exam' },
+        ];
+      }
     }
 
     persistSlots(generatedSlots, true);
@@ -442,11 +578,8 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
     }, 150);
   };
 
-  // Check current time against schedule slots periodically and schedule background alarms
+  // Check current time against schedule slots periodically and schedule/cancel background alarms
   useEffect(() => {
-    if (!masterAlarmsEnabled || slots.length === 0) return;
-
-    const now = new Date();
     const dayMap: { [key: number]: ScheduleSlot['day'] } = {
       6: 'السبت',
       0: 'الأحد',
@@ -456,62 +589,85 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
       4: 'الخميس',
       5: 'الجمعة',
     };
-    const currentDayName = dayMap[now.getDay()];
 
-    // Schedule background alarms for upcoming slots of today (persists even if app closed)
-    slots.forEach((s) => {
-      if (s.day === currentDayName && !s.isCompleted && s.alarmEnabled !== false) {
-        const timeMatch = s.time.match(/(\d{1,2}:\d{2})/);
-        const startTime = timeMatch ? timeMatch[1] : '';
-        if (startTime) {
-          const [h, m] = startTime.split(':').map(Number);
-          const targetDate = new Date();
-          targetDate.setHours(h, m, 0, 0);
-          const diffMs = targetDate.getTime() - Date.now();
-          if (diffMs > 0 && diffMs <= 24 * 60 * 60 * 1000) {
-            browserNotification.scheduleBackgroundAlarm(
-              `slot-${s.id}`,
-              diffMs,
-              `⏰ حان موعد بدء حصة ${s.subject}!`,
-              `الهدف: ${s.topic} • استعد وجهز كراسك وابدأ بالبسملة 🚀`,
-              'planner'
-            );
+    const nextAlarmIds = new Set<string>();
+
+    if (masterAlarmsEnabled && slots.length > 0) {
+      const now = new Date();
+      const currentDayName = dayMap[now.getDay()];
+
+      // Schedule background alarms for upcoming slots of today
+      slots.forEach((s) => {
+        if (s.day === currentDayName && !s.isCompleted && s.alarmEnabled !== false) {
+          const startTime = extractStartTime(s.time);
+          if (startTime) {
+            const [h, m] = startTime.split(':').map(Number);
+            if (!Number.isNaN(h) && !Number.isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+              const targetDate = new Date();
+              targetDate.setHours(h, m, 0, 0);
+              const diffMs = targetDate.getTime() - Date.now();
+              if (diffMs > 0 && diffMs <= 24 * 60 * 60 * 1000) {
+                const alarmId = `slot-${s.id}`;
+                nextAlarmIds.add(alarmId);
+                browserNotification.scheduleBackgroundAlarm(
+                  alarmId,
+                  diffMs,
+                  `⏰ حان موعد بدء حصة ${s.subject}!`,
+                  `الهدف: ${s.topic} • استعد وجهز كراسك وابدأ بالبسملة 🚀`,
+                  'planner'
+                );
+              }
+            }
           }
         }
+      });
+    }
+
+    // Cancel any previously scheduled alarms that were disabled, completed, deleted, or muted globally
+    scheduledAlarmIdsRef.current.forEach((oldId) => {
+      if (!nextAlarmIds.has(oldId)) {
+        browserNotification.cancelBackgroundAlarm(oldId);
       }
     });
+    scheduledAlarmIdsRef.current = nextAlarmIds;
 
-    const checkInterval = setInterval(() => {
+    if (!masterAlarmsEnabled || slots.length === 0) return;
+
+    const checkAlarmsNow = () => {
       const curNow = new Date();
+      const currentDayName = dayMap[curNow.getDay()];
+      const currentDateStr = `${curNow.getFullYear()}-${String(curNow.getMonth() + 1).padStart(2, '0')}-${String(curNow.getDate()).padStart(2, '0')}`;
       const currentHours = curNow.getHours().toString().padStart(2, '0');
       const currentMinutes = curNow.getMinutes().toString().padStart(2, '0');
       const currentTimeStr = `${currentHours}:${currentMinutes}`;
 
-      // Find slots for today that start right now
-      const currentStartingSlot = slots.find((s) => {
+      // Find all slots for today starting right now (normalized HH:MM)
+      const startingSlot = slots.find((s) => {
         if (s.day !== currentDayName || s.isCompleted || s.alarmEnabled === false) return false;
-        // Parse start time (e.g. from "من 08:00 إلى 10:00" or "08:00 - 10:00" -> "08:00")
-        const timeMatch = s.time.match(/(\d{1,2}:\d{2})/);
-        const startTime = timeMatch ? timeMatch[1] : '';
-        return startTime === currentTimeStr;
+        const startTime = extractStartTime(s.time);
+        if (startTime !== currentTimeStr) return false;
+        const triggerKey = `${s.id}_${currentDateStr}_${startTime}`;
+        return !triggeredSlotKeysRef.current.has(triggerKey);
       });
 
-      if (currentStartingSlot && lastTriggeredSlotRef.current !== currentStartingSlot.id) {
-        lastTriggeredSlotRef.current = currentStartingSlot.id;
-        // Ring audible alarm with student's chosen tone
+      if (startingSlot) {
+        const startTime = extractStartTime(startingSlot.time);
+        triggeredSlotKeysRef.current.add(`${startingSlot.id}_${currentDateStr}_${startTime}`);
         soundEngine.playAlertTone();
-        // Send native browser notification
         browserNotification.sendNativeNotification(
-          `⏰ حان موعد بدء حصة ${currentStartingSlot.subject}!`,
+          `⏰ حان موعد بدء حصة ${startingSlot.subject}!`,
           {
-            body: `الهدف: ${currentStartingSlot.topic} • استعد وجهز كراسك وابدأ بالبسملة 🚀`,
-            tag: `start-${currentStartingSlot.id}`,
+            body: `الهدف: ${startingSlot.topic} • استعد وجهز كراسك وابدأ بالبسملة 🚀`,
+            tag: `start-${startingSlot.id}`,
+            actionTab: 'planner',
           }
         );
-        // Show in-app interactive alert modal
-        setActiveTriggeredSlot(currentStartingSlot);
+        setActiveTriggeredSlot(startingSlot);
       }
-    }, 15000);
+    };
+
+    checkAlarmsNow();
+    const checkInterval = setInterval(checkAlarmsNow, 15000);
 
     return () => clearInterval(checkInterval);
   }, [slots, masterAlarmsEnabled]);
@@ -1608,81 +1764,7 @@ export const StudyPlanner: React.FC<StudyPlannerProps> = ({
         </div>
       </div>
 
-      {/* SESSION START ALARM MODAL (عند حلول موعد الحصة) */}
-      {activeTriggeredSlot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-fade-in">
-          <div className="relative w-full max-w-lg rounded-3xl bg-white dark:bg-stone-900 border-2 border-amber-500 shadow-2xl p-6 sm:p-7 space-y-5 animate-scale-in">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-stone-800 pb-3">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-500 flex items-center justify-center text-2xl animate-bounce">
-                  🔔
-                </div>
-                <div>
-                  <span className="text-xs font-mono font-black text-amber-600 dark:text-amber-400 block uppercase tracking-wider">
-                    تنبيه المنبه المدرسي 🇩🇿
-                  </span>
-                  <h3 className="text-lg sm:text-xl font-black text-slate-800 dark:text-white">
-                    حان الآن موعد بدء الحصة الدراسية!
-                  </h3>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveTriggeredSlot(null)}
-                className="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-stone-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Session Card Info */}
-            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-black text-amber-800 dark:text-amber-200">
-                  {activeTriggeredSlot.subject}
-                </span>
-                <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-900 dark:text-amber-100">
-                  {formatTimeDisplay(activeTriggeredSlot.time)}
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-slate-700 dark:text-stone-200 font-bold leading-relaxed">
-                🎯 الهدف: {activeTriggeredSlot.topic}
-              </p>
-              {activeTriggeredSlot.notes && (
-                <p className="text-xs text-slate-500 dark:text-stone-400">
-                  {activeTriggeredSlot.notes}
-                </p>
-              )}
-            </div>
-
-            <p className="text-xs text-slate-600 dark:text-stone-300 font-medium">
-              يا صديقي، اترك المشتتات، جهز كراسك ومسودتك، وابدأ بالبسملة والتركيز!
-            </p>
-
-            {/* Actions */}
-            <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-2">
-              {onStartFocusForSlot && (
-                <button
-                  onClick={() => {
-                    onStartFocusForSlot(activeTriggeredSlot);
-                    setActiveTriggeredSlot(null);
-                  }}
-                  className="w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs transition flex items-center justify-center gap-1.5 shadow-md shadow-teal-600/30 cursor-pointer"
-                >
-                  <Timer className="w-4 h-4" />
-                  <span>بدء مؤقت التركيز (بومودورو) 🚀</span>
-                </button>
-              )}
-
-              <button
-                onClick={() => setActiveTriggeredSlot(null)}
-                className="w-full sm:w-auto px-4 py-2.5 rounded-2xl border border-slate-300 dark:border-stone-700 text-slate-600 dark:text-stone-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-stone-800 transition cursor-pointer"
-              >
-                حسناً، أغلِق المنبه
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Duplicate alarm modal removed; unified modal rendered below */}
 
       {/* ADD CUSTOM SLOT MODAL */}
       {isAddModalOpen && (

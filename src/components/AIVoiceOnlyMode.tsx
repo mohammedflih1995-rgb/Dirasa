@@ -125,7 +125,12 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
         },
         onError: (err: any) => {
           console.warn('VoiceOnlyMode mic error:', err);
-          simulateVoiceInput('سلام عليكم يا أستاذ، راجعلي فكرة سريعة في المنهاج');
+          setVoiceState('idle');
+          setVoiceErrorNotice(
+            typeof err === 'string' && err.trim()
+              ? err
+              : 'تعذر الوصول إلى الميكروفون. اسمح بإذن الميكروفون أو اختر أحد الأسئلة السريعة أدناه.'
+          );
         },
       });
 
@@ -134,26 +139,25 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
         setVoiceState('listening');
         soundEngine.playSuccessPing();
       } else {
-        simulateVoiceInput('سلام عليكم يا أستاذ، راجعلي فكرة سريعة في المنهاج');
+        setVoiceState('idle');
+        setVoiceErrorNotice(
+          'التعرف الصوتي المباشر غير متاح في هذا المتصفح حالياً. يمكنك اختيار أحد الأسئلة السريعة أدناه.'
+        );
       }
     }
   };
 
-  // Simulated voice query fallback
-  const simulateVoiceInput = (sampleQuery: string) => {
+  // Send quick suggestion directly to the AI voice dialogue endpoint (no fake listening delay)
+  const sendQuickPrompt = (sampleQuery: string) => {
     algerianTeacherVoice.unlockAudio();
     setVoiceErrorNotice(null);
     if (simTimerRef.current) {
       clearTimeout(simTimerRef.current);
+      simTimerRef.current = null;
     }
-    setVoiceState('listening');
     setTranscript(sampleQuery);
     transcriptRef.current = sampleQuery;
-    simTimerRef.current = setTimeout(() => {
-      simTimerRef.current = null;
-      setVoiceState('thinking');
-      handleSendVoiceMessage(sampleQuery);
-    }, 600);
+    void handleSendVoiceMessage(sampleQuery);
   };
 
   // Send voice query to AI backend
@@ -183,8 +187,16 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
         return;
       }
 
-      const data = await response.json();
-      const reply = data.reply || 'يعطيك الصحة يا بطل! ركز معايا مليح: الباك يحتاج استمرار وهدوء، وأنا هنا نسمعلك في أي وقت.';
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.reply) {
+        setVoiceErrorNotice(
+          data?.error || 'تعذر الحصول على رد من المعلم الصوتي حالياً. حاول مرة أخرى بعد لحظات.'
+        );
+        setVoiceState('idle');
+        return;
+      }
+
+      const reply = String(data.reply);
 
       setLastSpokenText(reply);
       setConversationCount((prev) => prev + 1);
@@ -192,7 +204,6 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
 
       if (!isMuted) {
         algerianTeacherVoice.speak(reply, {
-          forceAI: algerianTeacherVoice.getEngineMode() === 'ai',
           onStart: () => setVoiceState('speaking'),
           onEnd: () => setVoiceState('idle'),
           onError: () => {
@@ -203,22 +214,9 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
       } else {
         setVoiceState('idle');
       }
-    } catch (err) {
-      const fallbackReply = 'أهلاً بك يا بطل! راني نسمع فيك، خذ نفس عميق وثق بروحك، البكالوريا في الجيب بالعمل المستمر.';
-      setLastSpokenText(fallbackReply);
-      if (!isMuted) {
-        algerianTeacherVoice.speak(fallbackReply, {
-          forceAI: algerianTeacherVoice.getEngineMode() === 'ai',
-          onStart: () => setVoiceState('speaking'),
-          onEnd: () => setVoiceState('idle'),
-          onError: () => {
-            setVoiceState('idle');
-            setVoiceErrorNotice('تعذر تشغيل الصوت، اضغط على زر الاستماع لإعادة المحاولة.');
-          },
-        });
-      } else {
-        setVoiceState('idle');
-      }
+    } catch {
+      setVoiceState('idle');
+      setVoiceErrorNotice('تعذر الاتصال بخدمة الصوت حالياً. تحقق من الإنترنت وحاول مجدداً.');
     }
   };
 
@@ -376,7 +374,6 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
                     } else {
                       setIsMuted(false);
                       algerianTeacherVoice.speak(lastSpokenText, {
-                        forceAI: algerianTeacherVoice.getEngineMode() === 'ai',
                         onStart: () => setVoiceState('speaking'),
                         onEnd: () => setVoiceState('idle'),
                         onError: () => {
@@ -416,7 +413,7 @@ export const AIVoiceOnlyMode: React.FC<AIVoiceOnlyModeProps> = ({
           {audioSuggestions.map((sug, idx) => (
             <button
               key={idx}
-              onClick={() => simulateVoiceInput(sug)}
+              onClick={() => sendQuickPrompt(sug)}
               disabled={voiceState === 'thinking' || voiceState === 'speaking'}
               className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-50 text-xs font-semibold text-teal-100 border border-white/10 transition cursor-pointer flex items-center gap-1.5"
             >

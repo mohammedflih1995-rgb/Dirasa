@@ -1,29 +1,59 @@
 {
   "id": "/",
-  "name": "طالب متفوق | الرفيق الدراسي الشامل للبكالوريا",
-  "short_name": "طالب متفوق",
-  "description": "منصة التحضير الشاملة لبكالوريا الجزائر مع وضع العمل دون إنترنت: دروس المنهاج، ملخصات، شات، وحاسبة معدل.",
+  "name": "طالب متفوّق",
+  "short_name": "طالب متفوّق",
+  "description": "منصة التحضير الشاملة للتلاميذ في الجزائر: ملخصات، تمارين، بطاقات حفظ، شات، حاسبة معدل، ومساعد دراسي.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "theme_color": "#0d9488",
   "background_color": "#0f172a",
+  "theme_color": "#10b981",
   "categories": ["education", "productivity", "study"],
   "lang": "ar",
   "dir": "rtl",
+  "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/logo.jpg",
+      "src": "/icons/icon-192x192.png",
       "sizes": "192x192",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/logo.jpg",
+      "src": "/icons/icon-512x512.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "المرشد الذكي",
+      "short_name": "المرشد",
+      "description": "اطرح سؤالك الدراسي مباشرةً",
+      "url": "/?tab=ai_assistant",
+      "icons": [{ "src": "/icons/icon-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "محادثة الزملاء",
+      "short_name": "الزملاء",
+      "description": "افتح الرسائل والأفواج الدراسية",
+      "url": "/?tab=students_chat",
+      "icons": [{ "src": "/icons/icon-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "مؤقت التركيز",
+      "short_name": "بومودورو",
+      "description": "ابدأ جلسة دراسة بتركيز",
+      "url": "/?tab=pomodoro",
+      "icons": [{ "src": "/icons/icon-192x192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

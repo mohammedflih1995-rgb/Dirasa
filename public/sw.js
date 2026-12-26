@@ -1,18 +1,21 @@
 // Service Worker for Taleb Motafawiq (طالب متفوق)
 // Handles background notifications (screen lock, exit, entry, scheduled study alarms, pomodoro completion), offline caching, and push events
 
-const CACHE_NAME = 'taleb-motafawiq-v5';
+const CACHE_NAME = 'taleb-motafawiq-v9';
 const OFFLINE_CONTENT_CACHE = 'taleb-offline-content-v1';
 
 const STATIC_PRECACHE_URLS = [
   '/',
   '/index.html',
   '/manifest.json',
+  '/icons/icon-192x192.png',
+  '/icons/icon-512x512.png',
+  '/icons/apple-touch-icon.png',
   '/logo.jpg',
   '/study_workspace.jpg'
 ];
 
-// Simple IndexedDB wrapper for persisting background alarms across service worker sleeps
+// IndexedDB helper for persisting background alarms across service worker sleeps (closes connection cleanly)
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open('taleb_sw_alarms_db', 1);
@@ -28,49 +31,67 @@ function openDB() {
 }
 
 async function saveAlarm(alarm) {
+  let db = null;
   try {
-    const db = await openDB();
-    const tx = db.transaction('alarms', 'readwrite');
-    tx.objectStore('alarms').put(alarm);
-    return new Promise((resolve) => {
+    db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('alarms', 'readwrite');
+      tx.objectStore('alarms').put(alarm);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
   } catch {
     return false;
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
   }
 }
 
 async function removeAlarm(id) {
+  let db = null;
   try {
-    const db = await openDB();
-    const tx = db.transaction('alarms', 'readwrite');
-    tx.objectStore('alarms').delete(id);
-    return new Promise((resolve) => {
+    db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('alarms', 'readwrite');
+      tx.objectStore('alarms').delete(id);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
   } catch {
     return false;
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
   }
 }
 
 async function getDueAlarms() {
+  let db = null;
   try {
-    const db = await openDB();
-    const tx = db.transaction('alarms', 'readonly');
-    const store = tx.objectStore('alarms');
-    const req = store.getAll();
-    return new Promise((resolve) => {
+    db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('alarms', 'readonly');
+      const store = tx.objectStore('alarms');
+      const req = store.getAll();
       req.onsuccess = () => {
         const now = Date.now();
-        const due = (req.result || []).filter((a) => a.triggerAt <= now);
+        const due = (req.result || []).filter((a) => a && typeof a.triggerAt === 'number' && a.triggerAt <= now);
         resolve(due);
       };
       req.onerror = () => resolve([]);
+      tx.onabort = () => resolve([]);
     });
   } catch {
     return [];
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
   }
 }
 
@@ -236,34 +257,26 @@ const scheduledTimers = new Map();
 // Helper to show notification safely
 async function displayNotification(title, options) {
   try {
+    const mergedOptions = options || {};
     const notifOptions = {
-      icon: '/logo.jpg',
-      badge: '/logo.jpg',
-      vibrate: [300, 150, 300, 150, 300],
-      tag: options?.tag || 'taleb-companion-notif',
-      renotify: true,
-      requireInteraction: options?.requireInteraction ?? true,
+      body: mergedOptions.body || 'تنبيه جديد من منصة طالب متفوق',
+      icon: mergedOptions.icon || '/icons/icon-192x192.png',
+      badge: mergedOptions.badge || '/icons/icon-192x192.png',
+      vibrate: mergedOptions.vibrate || [250, 100, 250],
+      tag: mergedOptions.tag || 'taleb-companion-notif',
+      renotify: mergedOptions.renotify ?? true,
+      requireInteraction: mergedOptions.requireInteraction ?? false,
       data: {
-        url: '/',
-        actionTab: options?.actionTab || 'home',
+        url: mergedOptions.data?.url || '/',
+        actionTab: mergedOptions.actionTab || mergedOptions.data?.actionTab || 'ai_assistant',
         timestamp: Date.now(),
-        ...(options?.data || {}),
+        ...(mergedOptions.data || {}),
       },
-      actions: [
+      actions: mergedOptions.actions || [
         { action: 'open', title: 'فتح المنصة 🚀' },
-        { action: 'dismiss', title: 'تم الفهم' },
+        { action: 'dismiss', title: 'تم' },
       ],
-      ...options,
     };
-
-    // If TimestampTrigger is supported in Android/Chromium, use OS-level alarm
-    if (options?.showTimestamp && ('TimestampTrigger' in self || 'showTrigger' in Notification.prototype)) {
-      try {
-        notifOptions.showTrigger = new TimestampTrigger(options.showTimestamp);
-      } catch (e) {
-        console.warn('TimestampTrigger fallback to timer:', e);
-      }
-    }
 
     await self.registration.showNotification(title || 'طالب متفوق 🇩🇿', notifOptions);
     return true;
@@ -279,7 +292,8 @@ async function checkAndFireDueAlarms() {
     await displayNotification(alarm.title, {
       body: alarm.body,
       tag: alarm.id,
-      actionTab: alarm.actionTab || 'home',
+      actionTab: alarm.actionTab || 'ai_assistant',
+      data: alarm.data || {},
     });
     await removeAlarm(alarm.id);
   }
@@ -295,6 +309,9 @@ self.addEventListener('message', (event) => {
     const { title, options } = payload || {};
     const p = displayNotification(title, options);
     if (event.waitUntil) event.waitUntil(p);
+  } else if (type === 'CHECK_DUE_ALARMS') {
+    if (event.waitUntil) event.waitUntil(checkAndFireDueAlarms());
+    else checkAndFireDueAlarms();
   } else if (type === 'SCHEDULE_NOTIFICATION' || type === 'SCHEDULE_BACKGROUND_ALARM') {
     const {
       id = 'generic-alarm',
@@ -302,23 +319,23 @@ self.addEventListener('message', (event) => {
       title,
       options,
       body,
-      actionTab = 'home',
-      studentName = 'يا بطل',
+      actionTab = 'ai_assistant',
     } = payload || {};
 
+    const safeDelayMs = Math.max(0, Number(delayMs) || 0);
     const notifTitle = title || 'تنبيه طالب متفوق 🇩🇿';
-    const notifBody = body || options?.body || 'حان موعد الحصة والمراجعة يا بطل!';
-    const notifActionTab = actionTab || options?.actionTab || 'home';
+    const notifBody = body || options?.body || 'حان موعد الحصة والمراجعة!';
+    const notifActionTab = actionTab || options?.actionTab || 'ai_assistant';
 
     if (scheduledTimers.has(id)) {
       clearTimeout(scheduledTimers.get(id));
       scheduledTimers.delete(id);
     }
 
-    const scheduledTime = Date.now() + delayMs;
+    const scheduledTime = Date.now() + safeDelayMs;
 
-    // Persist to IndexedDB so even if Service Worker restarts, alarm is safe
-    saveAlarm({
+    // Persist to IndexedDB so if the Service Worker restarts, due alarms fire on next wake
+    const persistPromise = saveAlarm({
       id,
       triggerAt: scheduledTime,
       title: notifTitle,
@@ -326,41 +343,34 @@ self.addEventListener('message', (event) => {
       actionTab: notifActionTab,
     });
 
-    // Check if TimestampTrigger is supported by OS (Android lock screen support)
-    if ('TimestampTrigger' in self) {
-      try {
-        const p = displayNotification(notifTitle, {
-          ...options,
-          body: notifBody,
-          showTimestamp: scheduledTime,
-          tag: id,
-          actionTab: notifActionTab,
-        });
-        if (event.waitUntil) event.waitUntil(p);
-        return;
-      } catch (e) {
-        console.warn('TimestampTrigger failed:', e);
-      }
-    }
+    const fireTimer = () =>
+      new Promise((resolve) => {
+        // Guard against 32-bit setTimeout overflow (~24.8 days)
+        if (safeDelayMs > 2147483000) {
+          resolve(false);
+          return;
+        }
+        const timer = setTimeout(async () => {
+          scheduledTimers.delete(id);
+          await displayNotification(notifTitle, {
+            ...(options || {}),
+            tag: options?.tag || id,
+            body: notifBody,
+            actionTab: notifActionTab,
+          });
+          await removeAlarm(id);
+          resolve(true);
+        }, safeDelayMs);
+        scheduledTimers.set(id, timer);
+      });
 
-    // Fallback timer with event.waitUntil to keep worker alive
-    const p = new Promise((resolve) => {
-      const timer = setTimeout(async () => {
-        await displayNotification(notifTitle, {
-          tag: id,
-          body: notifBody,
-          actionTab: notifActionTab,
-          ...options,
-        });
-        await removeAlarm(id);
-        scheduledTimers.delete(id);
-        resolve(true);
-      }, delayMs);
-      scheduledTimers.set(id, timer);
-    });
-
-    if (event.waitUntil) {
-      event.waitUntil(p);
+    // Only keep the SW message event alive for short delays (<= 60s) to avoid Chromium killing/throttling the worker.
+    if (safeDelayMs <= 60000) {
+      const p = persistPromise.then(() => fireTimer());
+      if (event.waitUntil) event.waitUntil(p);
+    } else {
+      if (event.waitUntil) event.waitUntil(persistPromise);
+      fireTimer();
     }
   } else if (type === 'CANCEL_NOTIFICATION' || type === 'CANCEL_BACKGROUND_ALARM') {
     const { id = 'generic-alarm' } = payload || {};
@@ -368,7 +378,8 @@ self.addEventListener('message', (event) => {
       clearTimeout(scheduledTimers.get(id));
       scheduledTimers.delete(id);
     }
-    removeAlarm(id);
+    const p = removeAlarm(id);
+    if (event.waitUntil) event.waitUntil(p);
   }
 });
 
@@ -395,37 +406,54 @@ self.addEventListener('push', (event) => {
 
   const title = data.title || 'الرفيق الدراسي الذكي 💡';
   const options = {
-    body: data.body || data.message || 'حان وقت المراجعة والتركيز يا بطل!',
+    body: data.body || data.message || 'تنبيه جديد من منصة طالب متفوق',
     tag: data.tag || 'taleb-companion-notif',
-    actionTab: data.actionTab || 'home',
+    actionTab: data.actionTab || 'ai_assistant',
     data: {
       url: data.url || '/',
-      actionTab: data.actionTab || 'home',
+      actionTab: data.actionTab || 'ai_assistant',
+      targetFriendUid: data.targetFriendUid,
+      targetGroupId: data.targetGroupId,
+      senderName: data.senderName,
     },
   };
 
   event.waitUntil(displayNotification(title, options));
 });
 
-// Handle notification click to refocus or open the app
+// Handle notification click to refocus or open the app straight to the right tab/chat
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  if (event.action === 'dismiss') return;
 
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
-  const actionTab = event.notification.data && event.notification.data.actionTab;
+  const data = event.notification.data || {};
+  const actionTab = data.actionTab && data.actionTab !== 'home' ? data.actionTab : 'ai_assistant';
+  const baseUrl = data.url && /^(\/|https?:)/i.test(data.url) ? data.url : '/';
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  const params = new URLSearchParams();
+  params.set('tab', actionTab);
+  if (data.targetFriendUid) params.set('friendUid', String(data.targetFriendUid));
+  if (data.targetGroupId) params.set('groupId', String(data.targetGroupId));
+  const deepUrl = `${baseUrl}${sep}${params.toString()}`;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          if (actionTab && 'postMessage' in client) {
-            client.postMessage({ type: 'NAVIGATE_TAB', tab: actionTab });
+          if ('postMessage' in client) {
+            client.postMessage({
+              type: 'NAVIGATE_TAB',
+              tab: actionTab,
+              targetFriendUid: data.targetFriendUid,
+              targetGroupId: data.targetGroupId,
+              senderName: data.senderName,
+            });
           }
           return client.focus();
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(deepUrl);
       }
     })
   );
